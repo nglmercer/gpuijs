@@ -31,6 +31,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, bail};
@@ -152,6 +154,8 @@ fn main() -> Result<()> {
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     let (child_tx, child_rx) = std::sync::mpsc::channel::<Child>();
     let input_path = input.clone();
+    let status = Arc::new(AtomicI32::new(0));
+    let child_status = status.clone();
     let mut supports_pipe = sync_pipe.try_clone().context("cloning the host answer pipe")?;
     std::thread::spawn(move || {
         // Opens once JS opens its end; ends when JS exits.
@@ -200,8 +204,16 @@ fn main() -> Result<()> {
         }
         if let Ok(mut child) = child_rx.recv() {
             match child.wait() {
-                Ok(status) => eprintln!("[gpuijs] js process exited: {status}"),
-                Err(e) => eprintln!("[gpuijs] js process wait failed: {e}"),
+                Ok(status) => {
+                    eprintln!("[gpuijs] js process exited: {status}");
+                    if !status.success() {
+                        child_status.store(status.code().unwrap_or(1), Ordering::Relaxed);
+                    }
+                }
+                Err(e) => {
+                    eprintln!("[gpuijs] js process wait failed: {e}");
+                    child_status.store(1, Ordering::Relaxed);
+                }
             }
         }
         // Dropping `tx` here ends the UI's message stream, which quits the app.
@@ -254,6 +266,7 @@ fn main() -> Result<()> {
             open_urls.event(tree::HTML, "open-url", serde_json::json!({ "url": url }));
         }
     });
+    let exit_status = status.clone();
     application.run(move |cx| {
         if let Ok(ready_id) = std::env::var("GPUIJS_BENCH_STARTUP") {
             cx.set_global(bench::Startup {
@@ -404,12 +417,23 @@ fn main() -> Result<()> {
         cx.on_app_quit(move |_| {
             let _ = std::fs::remove_file(&input);
             let _ = std::fs::remove_file(&sync);
+            // AppKit may terminate without returning from its event loop. Preserve a known
+            // sidecar failure after cleanup there as well as on platforms where run() returns.
+            exit_with_sidecar_status(&exit_status);
             async {}
         })
         .detach();
         cx.activate(true);
     });
+    exit_with_sidecar_status(&status);
     Ok(())
+}
+
+fn exit_with_sidecar_status(status: &AtomicI32) {
+    let code = status.load(Ordering::Relaxed);
+    if code != 0 {
+        std::process::exit(code);
+    }
 }
 
 /// Opens one native window with its own renderer tree, sharing the app's event socket and sync pipe.

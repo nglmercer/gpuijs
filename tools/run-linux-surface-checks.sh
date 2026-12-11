@@ -45,7 +45,10 @@ if [[ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]; then
   cat "$log" >&2
   exit 1
 fi
-if [[ "${1:-}" == "--3d" ]]; then
+if [[ "${1:-}" == "--vue" ]]; then
+  shift
+  bun tools/run-vue-startup.ts "$@"
+elif [[ "${1:-}" == "--3d" ]]; then
   shift
   bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts "$@"
 else
