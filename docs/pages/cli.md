@@ -52,6 +52,23 @@ The host binary is `GPUIJS_HOST` if set, else `target/debug/gpuijs` in a gpuijs 
 
 Arguments after `<app-dir>` are forwarded to the host and reach the app in its `process.argv`, as does a clicked deep link in a packaged or desktop-registered launch. That makes `gpuijs dev . myapp://open` a way to test [deep links](api.html#deep-links-app-setasdefaultprotocolclient-and-open-url) by hand; a leading `--` separator is dropped.
 
+## Install from a pinned Git revision
+
+On Linux and macOS, use Cargo for the native host and Bun for the CLI without publishing GPUiJS to npm. Install Git, Bun, Rust/Cargo and the platform's native build libraries first.
+
+```sh
+git clone <repository-url> gpuijs
+cd gpuijs
+git checkout --detach <full-commit-sha>
+bun scripts/install-from-git.ts --git "$(git remote get-url origin)" --rev "$(git rev-parse HEAD)"
+~/.local/bin/gpuijs --version
+~/.local/bin/gpuijs dev /path/to/app
+```
+
+Start at a revision that contains this installer. It fetches the exact SHA, installs the JS workspace with its lockfile, and runs `cargo install --git … --rev … --locked` at that same SHA. The launcher automatically selects the matching host and forwards arguments to the CLI. The default build is release; pass `--debug` for development, or `--bin-dir` and `--data-dir` to install side by side. The installer won't replace an unmanaged `gpuijs` executable.
+
+If your app imports `@gpuijs/core`, use the absolute directory returned by `gpuijs --print-core-dir` as the app's `file:` dependency and run `bun install` there. Keep that directory on the same SHA as the launcher. A Cargo install alone only installs the Rust executable, not the JS adapter.
+
 ## `gpuijs build`
 
 ```sh
@@ -79,7 +96,7 @@ The full story, notarization included, is in [Packaging](shipping.html).
 | Bundling fails | Bun's build log, exits 1 |
 | Tailwind fails | Tailwind's exit code |
 | Host binary missing | `host binary not found at …; run cargo build or set GPUIJS_HOST`, exits 1 |
-| No host package for this platform | `gpuijs: @gpuijs/<platform>-<arch> isn't installed; gpuijs runs on macOS (arm64, x64) only`, exits 1 |
+| No host package for this platform | Explains that the host is missing and points Linux users to the pinned/source install, exits 1 |
 | App exits | The host's exit code |
 
 ## Environment variables

@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "C:\\Users\\Administrator\\repos\\gpuijs\\js\\src\\env";
+  var __dirname = "/tmp/gpuijs-windows-integration.sMa3xU/repo/js/src/env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -24223,10 +24223,14 @@ var HostNode = {
     }
   },
   laidOut(children) {
+    if (!this.isConnected)
+      return {};
     this.ensureLayout(children);
     return layoutRect(this) ?? {};
   },
   clientRect(visual = true, ancestors) {
+    if (!this.isConnected)
+      return;
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
       svg.ensureLayout(ancestors);
@@ -24775,7 +24779,7 @@ function createRendererCommits({ offscreen, send, instances, wire, syncEditing, 
       dispatch({ type: "resize", id: Number(id), rect, sync: true });
   };
   function syncLayout(node, point, stack) {
-    if (hostClosed || !process.env.GPUIJS_SYNC)
+    if (hostClosed || !node.isConnected || !process.env.GPUIJS_SYNC)
       return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     flushForRead();
@@ -27290,6 +27294,12 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     },
     body,
     ResizeObserver,
+    hasConnectedInsertion(ops) {
+      return ops.some((op) => {
+        const parent = "append" in op ? op.append[0] : ("insert" in op) ? op.insert[0] : null;
+        return parent !== null && instances.get(parent)?.isConnected;
+      });
+    },
     owns: (node) => node?.dom === dom,
     measureElements(elements) {
       const nodes = [];
@@ -27421,7 +27431,7 @@ function instance(id = 1) {
         globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
       })
     });
-    state = { renderer, styles, pending: null };
+    state = { renderer, styles, pending: null, preWindowFrames: [] };
     windows2.set(id, state);
   }
   return state;
@@ -27458,7 +27468,7 @@ function open(windowOptions = {}, id = 1) {
   if (closed.has(id))
     return;
   const write = connectOnce();
-  instance(id);
+  const state = instance(id);
   if (opened.has(id))
     return;
   opened.add(id);
@@ -27466,13 +27476,24 @@ function open(windowOptions = {}, id = 1) {
   const css = appCss();
   if (css != null)
     write({ t: "css", text: rewriteCss(css), window: id });
+  for (const frame of state.preWindowFrames)
+    write(frame);
+  state.preWindowFrames.length = 0;
 }
 var SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 function toHost(msg) {
-  const write = connectOnce();
-  if (!SHELL_MESSAGES.has(msg.t))
-    open({}, msg.window || 1);
-  write(msg);
+  if (SHELL_MESSAGES.has(msg.t))
+    return connectOnce()(msg);
+  const id = msg.window || 1;
+  if (!opened.has(id)) {
+    const state = instance(id);
+    if (msg.t === "styles" || msg.t === "pixels" || msg.t === "commit" && !state.renderer.hasConnectedInsertion(msg.ops)) {
+      state.preWindowFrames.push(msg);
+      return;
+    }
+    open({}, id);
+  }
+  connectOnce()(msg);
 }
 var windowContext = new AsyncLocalStorage;
 var documentWindow = 1;

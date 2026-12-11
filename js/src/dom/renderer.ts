@@ -686,6 +686,13 @@ export function createRenderer(
     /** The `<body>` host node, for `document.body` (portals mount into it). */
     body,
     ResizeObserver,
+    /** Whether this batch attached content to the real document rather than a detached template. */
+    hasConnectedInsertion(ops: Extract<AppFrame, { t: "commit" }>["ops"]) {
+      return ops.some((op) => {
+        const parent = "append" in op ? op.append[0] : "insert" in op ? op.insert[0] : null;
+        return parent !== null && instances.get(parent)?.isConnected;
+      });
+    },
     /** Whether `node` belongs to this renderer's window. */
     owns: (node: unknown) => (node as { dom?: unknown } | null | undefined)?.dom === dom,
     measureElements(elements: readonly Element[]): DOMRect[] {

@@ -225,6 +225,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   scrollHeight: number;
   closestSvg(): HostElement | null;
   getBoundingClientRect(): DOMRect;
+  getClientRects(): DOMRectList;
   getRootNode(): Document | HostElement;
   ensureLayout(children?: readonly HostElement[]): void;
   clientRect(visual?: boolean, ancestors?: readonly HostElement[]): Partial<LayoutRect> | undefined;
@@ -1167,10 +1168,13 @@ export const HostNode = {
     }
   },
   laidOut(children?: readonly HostElement[]): Partial<LayoutRect> {
+    if (!this.isConnected) return {};
     this.ensureLayout(children);
     return layoutRect(this) ?? {};
   },
   clientRect(visual = true, ancestors?: readonly HostElement[]) {
+    // A detached node has no rendered box even if the host previously measured it.
+    if (!this.isConnected) return undefined;
     // Inside an <svg> (drawn as one image) a box comes from its attributes, placed in the svg's.
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {

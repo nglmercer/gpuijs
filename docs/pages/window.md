@@ -22,13 +22,13 @@ Every `new Window()` opens a separate native window. React apps can render into 
 
 ## Creating the window
 
-Create the first `Window` **before** rendering or touching `document` if it needs custom options. Anything that needs a window first (`render`, `document.body`, a `ResizeObserver`) opens a default one, and trying to replace that first implicit window with a customized `new Window(options)` throws:
+Create the first `Window` **before** rendering or forcing native layout if it needs custom options. Rendering or attaching content to the document with no explicit window opens a default one, and trying to replace that first implicit window with a customized `new Window(options)` throws:
 
 ```text
 gpuijs: create the Window before rendering or touching the document
 ```
 
-Importing the entry point doesn't open the window, so `import { Window } from "@gpuijs/core/vue"` (or `react`, `solid`) before `new Window()` is fine.
+Importing the entry point or creating detached DOM nodes, such as the templates Vue creates at import time, does not open the native window.
 
 If the app never creates one, `render` opens a default window: 1024×768, centered, resizable, with a standard title bar titled with the app's name.
 

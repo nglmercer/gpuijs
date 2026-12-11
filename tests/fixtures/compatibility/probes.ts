@@ -2282,7 +2282,8 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         await unlink(path).catch(() => {});
       }
     } }, { name: "Forms · Native color input opens its picker and commits from the square", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
+      const path = join(dirname(socket), "compat-picker.png");
       const input = document.createElement("input");
       input.setAttribute("type", "color");
       input.value = "#ff0000";
@@ -2308,7 +2309,6 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         // pure red and its bottom-left black, which also proves the panel paints above the page.
         const panelX = rect.x;
         const panelY = rect.bottom + 4;
-        const path = "/tmp/gpuijs-picker-compat.png";
         await expectPixelNear(bench, path, panelX + 8 + 170, panelY + 8 + 4, [245, 5, 5, 255]);
         await expectPixelNear(bench, path, panelX + 8 + 90, panelY + 8 + 106, [10, 10, 10, 255], 30);
         // A press partway across commits that color live.
@@ -2318,9 +2318,11 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal(events.includes("input"), true);
       } finally {
         input.remove();
+        await unlink(path).catch(() => {});
       }
     } }, { name: "Forms · showPicker opens the color picker without a native press", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
+      const path = join(dirname(socket), "compat-showpicker.png");
       const input = document.createElement("input");
       input.setAttribute("type", "color");
       input.value = "#00ff00";
@@ -2334,14 +2336,14 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         const rect = input.getBoundingClientRect();
         const panelX = rect.x;
         const panelY = rect.bottom + 4;
-        const path = "/tmp/gpuijs-showpicker-compat.png";
         // The hue of #00ff00 is green: the square's top-right is green, proving the popup opened.
         await expectPixelNear(bench, path, panelX + 8 + 170, panelY + 8 + 4, [5, 245, 5, 255]);
       } finally {
         input.remove();
+        await unlink(path).catch(() => {});
       }
     } }, { name: "Forms · Native date input picks a calendar day", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.setAttribute("type", "date");
       input.style.cssText = "position:fixed;left:26px;top:380px;width:130px;height:22px;z-index:30";
@@ -2378,7 +2380,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         input.remove();
       }
     } }, { name: "Forms · Native datetime-local input picks a calendar day with its time", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.setAttribute("type", "datetime-local");
       input.value = "2024-06-15T10:30";
@@ -2411,7 +2413,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         input.remove();
       }
     } }, { name: "Forms · Native time input steps its picker rows", timeoutMs: 8000, async run(signal: AbortSignal) {
-      const bench = await Bench.connect(socket);
+      using bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.setAttribute("type", "time");
       input.value = "10:30";

@@ -10,9 +10,8 @@ use gpui::{
 
 use crate::css::props::{BgLayer, BgShape, Lp, RadialSize, fill_positions};
 
-/// Tiles past this many are not drawn (a 4px pattern over a whole page).
-// shortcut: very fine patterns over big boxes are skipped; draw them as one textured quad if needed.
-const MAX_TILES: usize = 4096;
+/// Bound draw work per layer without counting the offscreen area of a large element.
+const MAX_VISIBLE_TILES: usize = 8_192;
 
 fn resolve(l: Lp, of: f32) -> f32 {
     match l {
@@ -21,18 +20,41 @@ fn resolve(l: Lp, of: f32) -> f32 {
     }
 }
 
-/// Tile origins along one axis of length `room`: one at `at`, or every `tile` through the box.
-fn tiles(room: f32, tile: f32, at: Lp, repeat: bool) -> Vec<f32> {
-    let first = match at {
-        Lp::Px(p) => p,
-        Lp::Fraction(f) => (room - tile) * f,
-    };
-    if !repeat {
-        return vec![first];
+/// Compact range: even a massive background only allocates the visible paint work.
+#[derive(Clone, Copy, Default)]
+struct VisibleTiles {
+    first: f64,
+    step: f64,
+    count: usize,
+}
+
+impl VisibleTiles {
+    fn origins(self) -> impl Iterator<Item = Pixels> {
+        (0..self.count).map(move |i| px((self.first + i as f64 * self.step) as f32))
     }
-    let start = first - (first / tile).ceil() * tile;
-    let count = ((room - start) / tile).ceil().max(0.0) as usize;
-    (0..count.min(MAX_TILES + 1)).map(|i| start + i as f32 * tile).collect()
+}
+
+fn visible_tiles(room: Pixels, tile: Pixels, at: Lp, repeat: bool, from: Pixels, to: Pixels) -> VisibleTiles {
+    let (room, step, from, to) = (f64::from(f32::from(room)), f64::from(f32::from(tile)),
+        f64::from(f32::from(from)), f64::from(f32::from(to)));
+    if ![room, step, from, to].iter().all(|v| v.is_finite()) || step <= 0.0 || to <= from {
+        return VisibleTiles::default();
+    }
+    let anchor = match at {
+        Lp::Px(p) => f64::from(p),
+        Lp::Fraction(f) => (room - step) * f64::from(f),
+    };
+    if !anchor.is_finite() {
+        return VisibleTiles::default();
+    }
+    if !repeat {
+        return VisibleTiles { first: anchor, step, count: usize::from(anchor < to && anchor + step > from) };
+    }
+    // Anchor to the positioning box, not the clip. Panning can change the first visible tile,
+    // but never the lattice. Include partially visible tiles at both edges.
+    let first = from - (from - anchor.rem_euclid(step)).rem_euclid(step);
+    let count = ((to - first) / step).ceil() as usize;
+    VisibleTiles { first, step, count }
 }
 
 /// The stops as gpui takes them: positions as fractions of `line` px, and a repeating gradient's
@@ -143,26 +165,41 @@ pub fn paint(
     let Size { width, height } = bounds.size;
     let (w, h) = (f32::from(width), f32::from(height));
     window.with_content_mask(Some(ContentMask { bounds: clip, ..Default::default() }), |window| {
+        let visible = window.content_mask().bounds;
+        if visible.size.width <= px(0.0) || visible.size.height <= px(0.0) {
+            return;
+        }
+        let from = visible.origin - bounds.origin;
+        let to = visible.bottom_right() - bounds.origin;
         for layer in layers.iter().rev() {
             let tw = layer.size[0].map_or(w, |s| resolve(s, w));
             let th = layer.size[1].map_or(h, |s| resolve(s, h));
             if tw < 0.5 || th < 0.5 {
                 continue;
             }
-            let xs = tiles(w, tw, layer.at[0], layer.repeat[0]);
-            let ys = tiles(h, th, layer.at[1], layer.repeat[1]);
-            if xs.len() * ys.len() > MAX_TILES {
-                crate::css::warn_once("background patterns of more than 4096 tiles (not drawn)");
+            let tile_size = size(px(tw), px(th));
+            let xs = visible_tiles(width, tile_size.width, layer.at[0], layer.repeat[0], from.x, to.x);
+            let ys = visible_tiles(height, tile_size.height, layer.at[1], layer.repeat[1], from.y, to.y);
+            if xs.count == 0 || ys.count == 0 {
                 continue;
             }
-            let whole = xs.len() == 1 && ys.len() == 1 && xs[0] == 0.0 && ys[0] == 0.0 && tw == w && th == h;
-            for &x in &xs {
-                for &y in &ys {
-                    let tile = Bounds::new(bounds.origin + point(px(x), px(y)), size(px(tw), px(th)));
-                    let (at, background) = quad(layer, tile);
+            if xs.count.saturating_mul(ys.count) > MAX_VISIBLE_TILES {
+                crate::css::warn_once("background gradient layers over 8192 visible tiles are not drawn");
+                continue;
+            }
+
+            // Resolve stops and shape once: every tile has identical local gradient geometry.
+            let local_tile = Bounds::new(point(px(0.0), px(0.0)), tile_size);
+            let (local_quad, background) = quad(layer, local_tile);
+            let whole = xs.count == 1 && ys.count == 1 && xs.first == 0.0 && ys.first == 0.0
+                && tw == w && th == h && local_quad == local_tile;
+            for x in xs.origins() {
+                for y in ys.origins() {
+                    let origin = bounds.origin + point(x, y);
+                    let tile = Bounds::new(origin, tile_size);
+                    let quad = fill(Bounds::new(origin + local_quad.origin, local_quad.size), background);
                     window.with_content_mask(Some(ContentMask { bounds: tile, ..Default::default() }), |window| {
-                        let q = fill(at, background);
-                        window.paint_quad(if whole && at == tile { q.corner_radii(radii) } else { q });
+                        window.paint_quad(if whole { quad.corner_radii(radii) } else { quad });
                     });
                 }
             }
@@ -174,12 +211,48 @@ pub fn paint(
 mod tests {
     use super::*;
 
+    fn origins(room: f32, tile: f32, at: Lp, repeat: bool, from: f32, to: f32) -> Vec<f32> {
+        visible_tiles(px(room), px(tile), at, repeat, px(from), px(to))
+            .origins().map(f32::from).collect()
+    }
+
     #[test]
-    fn tiles_cover_the_box_from_the_position() {
-        assert_eq!(tiles(100.0, 30.0, Lp::Px(0.0), false), vec![0.0]);
-        assert_eq!(tiles(100.0, 30.0, Lp::Fraction(1.0), false), vec![70.0]);
-        assert_eq!(tiles(100.0, 30.0, Lp::Px(10.0), true), vec![-20.0, 10.0, 40.0, 70.0]);
-        assert_eq!(tiles(60.0, 30.0, Lp::Px(0.0), true), vec![0.0, 30.0]);
+    fn repeated_tiles_include_partial_edges_but_not_edge_touching_neighbors() {
+        assert_eq!(origins(100.0, 30.0, Lp::Px(10.0), true, 0.0, 100.0), vec![-20.0, 10.0, 40.0, 70.0]);
+        assert_eq!(origins(60.0, 30.0, Lp::Px(0.0), true, 30.0, 60.0), vec![30.0]);
+        assert_eq!(origins(60.0, 30.0, Lp::Px(0.0), true, 29.0, 31.0), vec![0.0, 30.0]);
+        // Painting and positioning boxes need not coincide.
+        assert_eq!(origins(60.0, 30.0, Lp::Px(0.0), true, -4.0, 64.0), vec![-30.0, 0.0, 30.0, 60.0]);
+    }
+
+    #[test]
+    fn panning_does_not_reanchor_a_large_fractionally_positioned_background() {
+        let at = Lp::Fraction(0.5);
+        assert_eq!(origins(1000.0, 12.0, at, true, 457.0, 489.0), vec![446.0, 458.0, 470.0, 482.0]);
+        assert_eq!(origins(1000.0, 12.0, at, true, 475.0, 504.0), vec![470.0, 482.0, 494.0]);
+        assert_eq!(origins(100.0, 12.5, Lp::Px(1.25), true, 15.0, 26.0), vec![13.75]);
+    }
+
+    #[test]
+    fn nonrepeating_tiles_keep_their_original_position_and_are_culled_when_offscreen() {
+        assert_eq!(origins(100.0, 30.0, Lp::Fraction(1.0), false, 80.0, 85.0), vec![70.0]);
+        assert!(origins(100.0, 30.0, Lp::Fraction(1.0), false, 0.0, 70.0).is_empty());
+        assert!(origins(100.0, 30.0, Lp::Px(0.0), false, 30.0, 80.0).is_empty());
+        assert!(origins(100.0, 30.0, Lp::Px(0.0), true, 30.0, 30.0).is_empty());
+        assert!(origins(100.0, f32::NAN, Lp::Px(0.0), true, 0.0, 30.0).is_empty());
+    }
+
+    #[test]
+    fn visible_budget_covers_a_thousand_pixel_dot_grid_without_unbounded_allocation() {
+        let axis = |room, tile, from, to| visible_tiles(px(room), px(tile), Lp::Px(0.0), true, px(from), px(to));
+        let full = axis(1000.0, 12.0, 0.0, 1000.0).count;
+        assert_eq!(full * full, 7_056);
+        assert!(full * full <= MAX_VISIBLE_TILES);
+
+        let clipped = axis(4_000_000.0, 12.0, 3_000_000.0, 3_000_240.0).count;
+        assert_eq!(clipped, 20);
+        let dense = axis(4_000_000.0, 1.0, 0.0, 4_000_000.0).count;
+        assert!(dense.saturating_mul(dense) > MAX_VISIBLE_TILES);
     }
 
     fn layer(shape: BgShape, stops: Vec<(Hsla, Option<Lp>)>, repeating: bool) -> BgLayer {
