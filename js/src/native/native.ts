@@ -623,15 +623,36 @@ export const app = Object.assign(new EventEmitter(), {
   focus: () => sendApp("focus"),
   getPath(name: string) {
     const home = os.homedir();
-    const library = path.join(home, "Library");
     const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
+    let appData: string;
+    let userData: string;
+    let cache: string;
+    let logs: string;
+    if (process.platform === "win32") {
+      appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
+      const local = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(local, id);
+      logs = path.join(cache, "Logs");
+    } else if (process.platform === "darwin") {
+      const library = path.join(home, "Library");
+      appData = path.join(library, "Application Support");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id);
+      logs = path.join(library, "Logs", appName());
+    } else {
+      appData = process.env.XDG_DATA_HOME ?? path.join(home, ".local", "share");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(process.env.XDG_CACHE_HOME ?? path.join(home, ".cache"), id);
+      logs = path.join(process.env.XDG_STATE_HOME ?? path.join(home, ".local", "state"), id, "logs");
+    }
     const paths: Record<string, string> = {
       home,
       temp: os.tmpdir(),
-      appData: path.join(library, "Application Support"),
-      userData: process.env.GPUIJS_DATA_DIR ?? path.join(library, "Application Support", id),
-      cache: process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id),
-      logs: path.join(library, "Logs", appName()),
+      appData,
+      userData,
+      cache,
+      logs,
       documents: path.join(home, "Documents"),
       downloads: path.join(home, "Downloads"),
       desktop: path.join(home, "Desktop"),
@@ -678,6 +699,8 @@ export const app = Object.assign(new EventEmitter(), {
 const pendingUrls: string[] = [];
 function isUrlLike(arg: unknown): arg is string {
   if (typeof arg !== "string") return false;
+  // Windows absolute paths have a one-letter drive before the colon (`C:\app.js` or `C:/app.js`).
+  if (/^[A-Za-z]:[\\/]/.test(arg)) return false;
   const colon = arg.indexOf(":");
   return colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(arg.slice(0, colon)) && arg.length > colon + 1;
 }

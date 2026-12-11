@@ -6,6 +6,7 @@ mod deeplink;
 mod editing;
 mod geometry;
 mod input;
+mod ipc;
 #[cfg(target_os = "macos")]
 mod media;
 #[cfg(not(target_os = "macos"))]
@@ -25,9 +26,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::io::{BufReader, ErrorKind, Read, Write};
-use std::os::fd::AsRawFd;
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
@@ -92,6 +91,19 @@ fn embedded_runtime() -> Result<PathBuf> {
     }
 }
 
+/// The path JavaScript uses for one local IPC endpoint: a filesystem socket/FIFO path on Unix,
+/// a named-pipe path on Windows.
+fn ipc_path(name: &str) -> PathBuf {
+    #[cfg(windows)]
+    {
+        ipc::windows_pipe_path(&format!("{}-{name}", std::process::id()))
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::temp_dir().join(format!("gpuijs-{}.{name}", std::process::id()))
+    }
+}
+
 fn main() -> Result<()> {
     let started = Instant::now();
     // `gpuijs <bundle.js>` in development, run under Bun; with no bundle argument, a packaged
@@ -115,28 +127,18 @@ fn main() -> Result<()> {
             (sidecar, app)
         }
     };
-    let socket = std::env::temp_dir().join(format!("gpuijs-{}.sock", std::process::id()));
+    let socket = ipc_path("socket");
     let _ = std::fs::remove_file(&socket);
-    let listener =
-        UnixListener::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
+    let listener = ipc::bind(&socket).with_context(|| format!("binding {}", socket.display()))?;
 
     // JS writes its messages to a pipe with blocking writes, so they are out by the time it waits
     // for a layout answer (a socket write can sit in Bun's event loop). Answers come back on a
-    // second pipe JS can block on, held open read-write here so neither side's open blocks.
-    let fifo = |ext: &str| -> Result<PathBuf> {
-        let path = std::env::temp_dir().join(format!("gpuijs-{}.{ext}", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        if !Command::new("mkfifo").arg(&path).status()?.success() {
-            bail!("mkfifo {} failed", path.display());
-        }
-        Ok(path)
-    };
-    let (input, sync) = (fifo("in")?, fifo("sync")?);
-    let sync_pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&sync)
-        .with_context(|| format!("opening {}", sync.display()))?;
+    // second pipe JS can block on, held open read-write here so neither side's open blocks. On
+    // Windows both are byte-mode named pipes behind the same path-based JavaScript APIs.
+    let input = ipc_path("in");
+    let sync = ipc_path("sync");
+    let input_pipe = ipc::create_input_pipe(&input).with_context(|| format!("creating {}", input.display()))?;
+    let sync_pipe = ipc::create_sync_pipe(&sync).with_context(|| format!("creating {}", sync.display()))?;
 
     let mut child = sidecar
         .env("GPUIJS_SOCKET", &socket)
@@ -151,13 +153,12 @@ fn main() -> Result<()> {
     // Reads from the start: JS writes its first messages (the stylesheet) as soon as it starts.
     let (tx, mut rx) = futures::channel::mpsc::unbounded();
     let (child_tx, child_rx) = std::sync::mpsc::channel::<Child>();
-    let input_path = input.clone();
     let mut supports_pipe = sync_pipe.try_clone().context("cloning the host answer pipe")?;
     std::thread::spawn(move || {
         // Opens once JS opens its end; ends when JS exits.
-        let mut reader = match std::fs::File::open(&input_path) {
+        let mut reader = match input_pipe.open_read() {
             Ok(file) => BufReader::new(file),
-            Err(e) => return eprintln!("[gpuijs] opening {}: {e}", input_path.display()),
+            Err(e) => return eprintln!("[gpuijs] opening the js input pipe: {e}"),
         };
         // Frames: a u8 kind (0 a JSON `Msg`, 1 a binary commit, 2 a canvas's pixels), the u32
         // length of the rest, then the u32 id of the window the message is for.
@@ -217,7 +218,7 @@ fn main() -> Result<()> {
     // that dies before connecting, just on its own thread now.
     let (bridge, stream_tx) = Bridge::deferred();
     std::thread::spawn(move || {
-        match accept(&listener, &mut child) {
+        match accept(listener, &mut child) {
             Ok(stream) => {
                 let _ = std::fs::remove_file(&socket);
                 if stream_tx.send(stream).is_err() {
@@ -419,7 +420,7 @@ fn open_window(
     title: Option<String>,
     fixed_size: Option<(f32, f32)>,
     bridge: Bridge,
-    sync_pipe: std::fs::File,
+    sync_pipe: ipc::IpcStream,
     rx: futures::channel::mpsc::UnboundedReceiver<Msg>,
     cx: &mut gpui::App,
 ) -> Result<gpui::WindowHandle<Root>> {
@@ -493,8 +494,9 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
     // a desktop launcher starts apps with output on /dev/null either way, so host and JS output
     // goes to a log instead, replaced each launch. The sidecar inherits both.
     let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from)
-        .context("HOME is not set")?;
+        .context("HOME or USERPROFILE is not set")?;
     let xdg = |var: &str, fallback: &str| -> PathBuf {
         std::env::var_os(var)
             .filter(|v| !v.is_empty() && Path::new(v).is_absolute())
@@ -508,6 +510,15 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
             library.join("Caches").join(&info.id),
             library.join("Logs"),
         )
+    } else if cfg!(target_os = "windows") {
+        let roaming = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Roaming"));
+        let local = std::env::var_os("LOCALAPPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| home.join("AppData").join("Local"));
+        let cache = local.join(&info.id);
+        (roaming.join(&info.id), cache.clone(), cache.join("Logs"))
     } else {
         (
             xdg("XDG_DATA_HOME", ".local/share").join(&info.id),
@@ -516,21 +527,26 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
         )
     };
     std::fs::create_dir_all(&logs)?;
-    let log = std::fs::File::create(logs.join(format!("{}.log", info.name)))?;
-    unsafe extern "C" {
-        fn dup2(from: i32, to: i32) -> i32;
-    }
-    for fd in [1, 2] {
-        // SAFETY: both are open descriptors; dup2 only swaps what `fd` refers to.
-        if unsafe { dup2(log.as_raw_fd(), fd) } < 0 {
-            bail!(
-                "redirecting output to the log: {}",
-                std::io::Error::last_os_error()
-            );
+    let _log = std::fs::File::create(logs.join(format!("{}.log", info.name)))?;
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        unsafe extern "C" {
+            fn dup2(from: i32, to: i32) -> i32;
+        }
+        for fd in [1, 2] {
+            // SAFETY: both are open descriptors; dup2 only swaps what `fd` refers to.
+            if unsafe { dup2(_log.as_raw_fd(), fd) } < 0 {
+                bail!(
+                    "redirecting output to the log: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
         }
     }
 
-    let mut sidecar = Command::new(resources.join("app"));
+    let sidecar_name = if cfg!(target_os = "windows") { "app.exe" } else { "app" };
+    let mut sidecar = Command::new(resources.join(sidecar_name));
     sidecar
         .env("GPUIJS_APP_NAME", &info.name)
         .env("GPUIJS_BUNDLE_ID", &info.id)
@@ -544,16 +560,21 @@ fn packaged() -> Result<(Command, Option<AppInfo>)> {
     Ok((sidecar, Some(info)))
 }
 
-/// Waits for the JS side to connect, failing fast if it dies first.
-fn accept(listener: &UnixListener, child: &mut Child) -> Result<UnixStream> {
-    listener.set_nonblocking(true)?;
+/// Waits for the JS side to connect, failing fast if it dies first. Windows named-pipe accepts
+/// only block in `std`, so the accept itself lives on a helper thread while this one polls the
+/// sidecar. When the sidecar death is fatal the process exits immediately, making the leaked
+/// blocking accept irrelevant.
+fn accept(listener: ipc::IpcListener, child: &mut Child) -> Result<ipc::IpcStream> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(listener.accept());
+    });
     loop {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                stream.set_nonblocking(false)?;
-                return Ok(stream);
-            }
-            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+        match rx.try_recv() {
+            Ok(Ok(stream)) => return Ok(stream),
+            Ok(Err(error)) => return Err(error.into()),
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => bail!("ipc accept stopped"),
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
                 if let Some(status) = child.try_wait()? {
                     if status.success() {
                         // A launcher can finish before opening a window when it forwards a deep
@@ -564,7 +585,6 @@ fn accept(listener: &UnixListener, child: &mut Child) -> Result<UnixStream> {
                 }
                 std::thread::sleep(Duration::from_millis(10));
             }
-            Err(e) => return Err(e.into()),
         }
     }
 }

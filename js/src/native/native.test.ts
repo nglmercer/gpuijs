@@ -7,6 +7,8 @@ import {
   reportHostEvent as hostEvent,
 } from "../../test-fixtures.ts";
 import { expect, test } from "bun:test";
+import os from "node:os";
+import path from "node:path";
 import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, clipboard, dialog, wire } from "./native.ts";
 
 const sent: AppFrame[] = [];
@@ -214,7 +216,12 @@ test("app paths, dock calls and popup coordinates use Electron-shaped arguments"
   expect(sent.at(-2)).toMatchObject({ t: "app", op: "cancelDockBounce", arg: bounce, window: 0 });
   expect(sent.at(-1)).toMatchObject({ t: "popup", x: 120, y: 80, window: Window.getAllWindows()[0].id });
   expect(app.getName()).toBe("Fixture");
-  expect(app.getPath("userData")).toContain("Library/Application Support");
+  const userData = process.platform === "win32"
+    ? path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "gpuijs")
+    : process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "Application Support", "gpuijs")
+      : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share"), "gpuijs");
+  expect(app.getPath("userData")).toBe(userData);
   app.setName("gpuijs");
   app.dock.setBadge("");
 });
@@ -291,6 +298,7 @@ test("setAsDefaultProtocolClient asks the host to register and resolves from its
 test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {
   expect(argvUrls(["/usr/bin/bun", ".gpuijs/app.js", "myapp://open/1", "--flag"])).toEqual(["myapp://open/1"]);
   expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);
+  expect(argvUrls(["C:\\Users\\app\\.gpuijs\\app.js", "C:/Users/app/.gpuijs/app.js", "myapp://open"])).toEqual(["myapp://open"]);
   expect(argvUrls()).toEqual([]);
   expect(argvUrls([42, null])).toEqual([]);
 });

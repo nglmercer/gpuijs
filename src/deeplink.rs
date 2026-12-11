@@ -55,6 +55,11 @@ pub fn url_scheme(arg: &str) -> Option<String> {
     if rest.is_empty() {
         return None;
     }
+    // Windows absolute paths have a one-letter drive before the colon (`C:\app.js` or
+    // `C:/app.js`); the drive letter is not a URL scheme.
+    if scheme.len() == 1 && (rest.starts_with('/') || rest.starts_with('\\')) {
+        return None;
+    }
     normalized_scheme(scheme)
 }
 
@@ -862,7 +867,15 @@ mod tests {
         assert_eq!(url_scheme("gpuijs-test://open/1"), Some("gpuijs-test".into()));
         assert_eq!(url_scheme("MyApp:open"), Some("myapp".into()));
         // Bundle paths and flags are not URLs: no valid scheme before the `:`.
-        for not_url in ["/home/u/app/.gpuijs/app.js", ".gpuijs/app.js", "--flag", "focused:", ""] {
+        for not_url in [
+            "/home/u/app/.gpuijs/app.js",
+            ".gpuijs/app.js",
+            "C:\\Users\\app\\.gpuijs\\app.js",
+            "C:/Users/app/.gpuijs/app.js",
+            "--flag",
+            "focused:",
+            "",
+        ] {
             assert_eq!(url_scheme(not_url), None, "{not_url:?}");
         }
     }
@@ -924,6 +937,7 @@ mod tests {
         assert_eq!(merged_schemes(Some(&existing), "bad scheme"), ["one"]);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn relative_file_paths_become_absolute_including_bare_names() {
         // Regression: a file path written into a desktop entry as-is (the
@@ -1028,6 +1042,7 @@ mod tests {
         assert!(captured_env(&newline).is_empty());
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn synthesized_dev_env_fills_only_what_the_environment_lacks() {
         let bundle = "/home/u/app/.gpuijs/app.js";
@@ -1126,6 +1141,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(not(target_os = "windows"))]
     #[test]
     fn relative_host_bun_cli_and_bundle_paths_become_absolute_for_desktop_entries() {
         // Regression (item 1): with the registering process in the app dir, a

@@ -17,10 +17,13 @@
     "solid",
     "desktop",
     "native",
-    "macos"
+    "macos",
+    "windows"
   ],
   "os": [
-    "darwin"
+    "darwin",
+    "linux",
+    "win32"
   ],
   "engines": {
     "bun": ">=1.2"
@@ -80,6 +83,7 @@
   },
   "optionalDependencies": {
     "@gpuijs/darwin-arm64": "0.1.0",
-    "@gpuijs/darwin-x64": "0.1.0"
+    "@gpuijs/darwin-x64": "0.1.0",
+    "@gpuijs/win32-x64": "0.1.0"
   }
 }

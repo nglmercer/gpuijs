@@ -41,9 +41,9 @@ test("IndexedDB persists records through SQLite across processes", () => {
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-idb-"));
   try {
     const env = { ...process.env, GPUIJS_DATA_DIR: dir };
-    const write = Bun.spawnSync(["bun", import.meta.path], { env: { ...env, GPUIJS_IDB_WRITE: "1" } });
+    const write = Bun.spawnSync([process.execPath, import.meta.path], { env: { ...env, GPUIJS_IDB_WRITE: "1" } });
     if (write.exitCode !== 0) throw new Error(write.stderr.toString());
-    const read = Bun.spawnSync(["bun", import.meta.path], { env: { ...env, GPUIJS_IDB_READ: "1" } });
+    const read = Bun.spawnSync([process.execPath, import.meta.path], { env: { ...env, GPUIJS_IDB_READ: "1" } });
     if (read.exitCode !== 0) throw new Error(read.stderr.toString());
     expect(JSON.parse(read.stdout.toString().trim().split("\n").at(-1) ?? "")).toEqual({ answer: 42, nested: { ok: true } });
   } finally {

@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 export const isRemote = (src: string) => /^https?:\/\//i.test(src);
 // The host only reads local files, so remote images are downloaded once, keyed by URL.
@@ -47,8 +48,16 @@ export function assetPath(src: string) {
   // Resolved against the page's URL, as a browser does: `./images/a.png` on `/profile` is `/images/a.png`.
   const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
   const pathname = decodeURIComponent(url.pathname);
-  // A `file:` (or absolute-path) URL naming a real file stays as it is.
-  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync(pathname)) return src;
+  // A `file:` (or absolute-path) URL naming a real file stays as it is. `url.pathname` keeps a
+  // leading slash before a Windows drive (`/C:/…`), so file URLs go through `fileURLToPath`.
+  if (url.protocol === "file:") {
+    try {
+      if (existsSync(fileURLToPath(url))) return src;
+    } catch {
+      // A custom-protocol-looking file URL (the shell mount below) is not a local file.
+    }
+  }
+  if ((src.startsWith("/") || /^[A-Za-z]:[\\/]/.test(src) || src.startsWith("\\\\")) && existsSync(src)) return src;
   if (!url.protocol.startsWith("http") && url.protocol !== "file:") return src;
   // The public dir is the web root. A shell may serve the app under a mount the
   // page URL doesn't know (`file:///__desktop_app__/static/x.png` for a wry
@@ -118,7 +127,8 @@ export function createCssAssetResolver(onchange: () => void) {
       (whole, quoted, squo, bare) => {
         const src = quoted ?? squo ?? bare;
         const hit = cache.get(src);
-        return hit ? `url("${hit}")` : whole;
+        // CSS treats backslashes as escapes; Windows paths are valid with forward slashes.
+        return hit ? `url("${hit.replaceAll("\\", "/")}")` : whole;
       },
     );
   }

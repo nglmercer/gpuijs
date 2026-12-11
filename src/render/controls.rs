@@ -548,7 +548,6 @@ mod tests {
 
     #[gpui::test]
     fn native_controls_keep_document_focus_in_an_inactive_window(cx: &mut gpui::TestAppContext) {
-        use std::os::unix::net::UnixStream;
         use std::time::Instant;
 
         use crate::bench::WindowStart;
@@ -556,12 +555,12 @@ mod tests {
         use crate::tree::BODY;
         use super::super::Bridge;
 
-        let (host, _client) = UnixStream::pair().unwrap();
+        let (host, _client) = crate::ipc::IpcStream::pair().unwrap();
         let (_tx, rx) = futures::channel::mpsc::unbounded();
         let now = Instant::now();
         let start = WindowStart { received: now, requested: now };
         let (root, cx) = cx.add_window_view(|window, cx| {
-            let sink = std::fs::OpenOptions::new().write(true).open("/dev/null").unwrap();
+            let sink = crate::ipc::IpcStream::null().unwrap();
             Root::new(Bridge::new(host), sink, rx, window, start, cx)
         });
         let mut slider = Props::default();

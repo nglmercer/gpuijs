@@ -178,7 +178,7 @@ pub struct Root {
     rects: Rc<RefCell<layout::LayoutRects>>,
     /// JS is blocked until the next layout's rects come through `sync_pipe`.
     sync_pending: Option<u64>,
-    sync_pipe: Rc<RefCell<std::fs::File>>,
+    sync_pipe: Rc<RefCell<crate::ipc::IpcStream>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
     /// Transformed ancestors of fixed boxes, their containing blocks (see `fixed_containing_block`),
@@ -363,7 +363,7 @@ impl Render for Root {
 impl Root {
     pub fn new(
         bridge: Bridge,
-        sync_pipe: std::fs::File,
+        sync_pipe: crate::ipc::IpcStream,
         mut rx: UnboundedReceiver<Msg>,
         native_window: &mut Window,
         start: bench::WindowStart,

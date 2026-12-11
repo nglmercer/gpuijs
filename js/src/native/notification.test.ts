@@ -192,9 +192,9 @@ test("reassigning an on* handler replaces it; null clears it", async () => {
 });
 
 test("env.ts installs Notification as a global", async () => {
-  const env = new URL("../env/env.ts", import.meta.url).pathname;
+  const env = new URL("../env/env.ts", import.meta.url).href;
   const p = Bun.spawnSync([
-    "bun",
+    process.execPath,
     "-e",
     `await import(${JSON.stringify(env)});
      const heard: unknown[] = [];

@@ -49,7 +49,7 @@ var __require = import.meta.require;
 
 // src/env/woff2-glue.js
 var require_woff2_glue = __commonJS(function(exports, module) {
-  var __dirname = "/Users/devin/repos/gpuijs-pr38/js/src/env";
+  var __dirname = "C:\\Users\\Administrator\\repos\\gpuijs\\js\\src\\env";
   var Module = function() {
     var _scriptDir = typeof document !== "undefined" && document.currentScript ? document.currentScript.src : undefined;
     return function(Module) {
@@ -15715,6 +15715,7 @@ import { createHash } from "crypto";
 import { existsSync as existsSync2, mkdirSync, readFileSync as readFileSync2, renameSync, writeFileSync } from "fs";
 import { tmpdir } from "os";
 import path2 from "path";
+import { fileURLToPath } from "url";
 var isRemote = (src) => /^https?:\/\//i.test(src);
 var remoteDir = process.env.GPUIJS_CACHE_DIR ?? path2.join(tmpdir(), "gpuijs-assets");
 var cached = (url) => path2.join(remoteDir, createHash("sha1").update(url).digest("hex"));
@@ -15748,7 +15749,13 @@ function assetPath(src) {
     return src;
   const url = new URL(src, globalThis.location?.href ?? "http://localhost/");
   const pathname = decodeURIComponent(url.pathname);
-  if ((url.protocol === "file:" || src.startsWith("/")) && existsSync2(pathname))
+  if (url.protocol === "file:") {
+    try {
+      if (existsSync2(fileURLToPath(url)))
+        return src;
+    } catch {}
+  }
+  if ((src.startsWith("/") || /^[A-Za-z]:[\\/]/.test(src) || src.startsWith("\\\\")) && existsSync2(src))
     return src;
   if (!url.protocol.startsWith("http") && url.protocol !== "file:")
     return src;
@@ -15813,7 +15820,7 @@ function createCssAssetResolver(onchange) {
     return css.replace(/url\(\s*(?:"([^"]+)"|'([^']+)'|([^\)"'\s]+))\s*\)/g, (whole, quoted, squo, bare) => {
       const src = quoted ?? squo ?? bare;
       const hit = cache.get(src);
-      return hit ? `url("${hit}")` : whole;
+      return hit ? `url("${hit.replaceAll("\\", "/")}")` : whole;
     });
   }
   return { rewrite };
@@ -16287,15 +16294,36 @@ var app = Object.assign(new EventEmitter, {
   focus: () => sendApp("focus"),
   getPath(name) {
     const home = os.homedir();
-    const library = path3.join(home, "Library");
     const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
+    let appData;
+    let userData;
+    let cache;
+    let logs;
+    if (process.platform === "win32") {
+      appData = process.env.APPDATA ?? path3.join(home, "AppData", "Roaming");
+      const local = process.env.LOCALAPPDATA ?? path3.join(home, "AppData", "Local");
+      userData = process.env.GPUIJS_DATA_DIR ?? path3.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path3.join(local, id);
+      logs = path3.join(cache, "Logs");
+    } else if (process.platform === "darwin") {
+      const library = path3.join(home, "Library");
+      appData = path3.join(library, "Application Support");
+      userData = process.env.GPUIJS_DATA_DIR ?? path3.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path3.join(library, "Caches", id);
+      logs = path3.join(library, "Logs", appName());
+    } else {
+      appData = process.env.XDG_DATA_HOME ?? path3.join(home, ".local", "share");
+      userData = process.env.GPUIJS_DATA_DIR ?? path3.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path3.join(process.env.XDG_CACHE_HOME ?? path3.join(home, ".cache"), id);
+      logs = path3.join(process.env.XDG_STATE_HOME ?? path3.join(home, ".local", "state"), id, "logs");
+    }
     const paths = {
       home,
       temp: os.tmpdir(),
-      appData: path3.join(library, "Application Support"),
-      userData: process.env.GPUIJS_DATA_DIR ?? path3.join(library, "Application Support", id),
-      cache: process.env.GPUIJS_CACHE_DIR ?? path3.join(library, "Caches", id),
-      logs: path3.join(library, "Logs", appName()),
+      appData,
+      userData,
+      cache,
+      logs,
       documents: path3.join(home, "Documents"),
       downloads: path3.join(home, "Downloads"),
       desktop: path3.join(home, "Desktop"),
@@ -16331,6 +16359,8 @@ var app = Object.assign(new EventEmitter, {
 var pendingUrls = [];
 function isUrlLike(arg) {
   if (typeof arg !== "string")
+    return false;
+  if (/^[A-Za-z]:[\\/]/.test(arg))
     return false;
   const colon = arg.indexOf(":");
   return colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(arg.slice(0, colon)) && arg.length > colon + 1;

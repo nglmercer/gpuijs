@@ -1,7 +1,8 @@
 #!/usr/bin/env bun
 // `gpuijs dev <app-dir>`: bundle src/main.*, compile the CSS it imports (Tailwind included), launch the native host.
 // `gpuijs build <app-dir> [--sign <identity>] [--deb]`: the same, packaged in <app-dir>/.gpuijs —
-// a macOS .app bundle, or a portable Linux directory with a desktop entry (--deb adds a .deb).
+// a macOS .app bundle, a portable Linux directory with a desktop entry (--deb adds a .deb), or a
+// portable Windows directory.
 import { cpSync, existsSync, mkdirSync, readdirSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import { cssImportsOf, importedCss } from "../src/transforms/css-imports.ts";
@@ -148,14 +149,15 @@ process.exit(await proc.exited);
 // GPUIJS_HOST, else the repo's cargo build in a checkout, else the @gpuijs/<platform>-<arch>
 // package npm installed beside this one.
 function findHost(profile) {
+  const executable = process.platform === "win32" ? "gpuijs.exe" : "gpuijs";
   let host = process.env.GPUIJS_HOST;
-  if (!host && existsSync(path.join(repo, "Cargo.toml"))) host = path.join(repo, "target", profile, "gpuijs");
+  if (!host && existsSync(path.join(repo, "Cargo.toml"))) host = path.join(repo, "target", profile, executable);
   if (!host) {
     const name = `@gpuijs/${process.platform}-${process.arch}`;
     try {
-      host = path.join(path.dirname(Bun.resolveSync(`${name}/package.json`, here)), "gpuijs");
+      host = path.join(path.dirname(Bun.resolveSync(`${name}/package.json`, here)), executable);
     } catch {
-      console.error(`gpuijs: ${name} isn't installed; gpuijs runs on macOS (arm64, x64) only`);
+      console.error(`gpuijs: ${name} isn't installed; gpuijs runs on macOS and Windows x64`);
       process.exit(1);
     }
   }
@@ -194,11 +196,56 @@ function solidJsx() {
 // `{ "name", "version", "gpuijs": { "name", "id" } }`; the window's options from the app's `new Window`.
 async function packageApp() {
   if (process.platform === "linux") return packageLinuxApp();
+  if (process.platform === "win32") return packageWindowsApp();
   if (process.platform !== "darwin") {
-    console.error(`gpuijs: build packages for macOS and Linux; ${process.platform} isn't supported yet`);
+    console.error(`gpuijs: build packages for macOS, Linux and Windows; ${process.platform} isn't supported yet`);
     process.exit(1);
   }
   return packageMacApp();
+}
+
+// Windows: the same portable layout as Linux — bin/<Name>.exe is the host and Resources holds the
+// compiled sidecar — plus a cmd launcher. Deep-link protocol registration is left to installers;
+// Windows does not have an install-free desktop-entry equivalent to write here.
+async function packageWindowsApp() {
+  if (sign) {
+    console.error("gpuijs: --sign is a macOS option; Windows packaging doesn't sign");
+    process.exit(1);
+  }
+  if (deb) {
+    console.error("gpuijs: --deb is a Linux option; Windows packaging is a portable directory");
+    process.exit(1);
+  }
+  const name = appName;
+  const id = pkg.gpuijs?.id ?? `dev.gpuijs.${pkg.name}`;
+  if (!name || /[\\/:*?"<>|]/.test(name) || !/^[A-Za-z0-9.-]+$/.test(id)) {
+    console.error(`gpuijs: package.json needs a name valid as a Windows file name and a gpuijs.id of letters, digits, . and - (got ${name}, ${id})`);
+    process.exit(1);
+  }
+  const run = (cmd, opts) => {
+    if (Bun.spawnSync(cmd, { stdout: "inherit", stderr: "inherit", ...opts }).exitCode) {
+      console.error(`gpuijs: \`${cmd.join(" ")}\` failed`);
+      process.exit(1);
+    }
+  };
+
+  if (!process.env.GPUIJS_HOST && existsSync(path.join(repo, "Cargo.toml"))) run(["cargo", "build", "--release"], { cwd: repo });
+  const host = findHost("release");
+  const arch = { x64: "x64", arm64: "arm64" }[process.arch] ?? process.arch;
+  const app = path.join(out, `${name}-windows-${arch}`);
+  const resources = path.join(app, "Resources");
+  rmSync(app, { recursive: true, force: true });
+  mkdirSync(path.join(app, "bin"), { recursive: true });
+  mkdirSync(resources, { recursive: true });
+  cpSync(host, path.join(app, "bin", `${name}.exe`));
+  run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app.exe")]);
+  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
+  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
+  if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
+  await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
+  await Bun.write(path.join(app, `${name}.cmd`), `@echo off\r\n"%~dp0bin\\${name}.exe" %*\r\n`);
+  console.log(`gpuijs: built ${path.relative(process.cwd(), app)}`);
 }
 
 // Linux: a portable directory the user puts anywhere — bin/<Name> is the release host, Resources

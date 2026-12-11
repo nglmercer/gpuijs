@@ -2461,6 +2461,7 @@ dependencies = [
  "static-self",
  "taffy",
  "unicode-segmentation",
+ "windows-sys 0.61.2",
  "zbus",
 ]
 

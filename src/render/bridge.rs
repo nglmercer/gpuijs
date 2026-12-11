@@ -2,8 +2,9 @@
 
 use std::cell::Cell;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+
+use crate::ipc::IpcStream;
 
 use serde_json::json;
 
@@ -36,7 +37,7 @@ const NOT_INPUT: [&str; 19] = [
 ];
 
 /// The writer thread behind a `Bridge`: drains queued lines onto JS's socket.
-fn spawn_writer(rx: std::sync::mpsc::Receiver<String>, mut stream: UnixStream) {
+fn spawn_writer(rx: std::sync::mpsc::Receiver<String>, mut stream: IpcStream) {
     std::thread::spawn(move || {
         for line in rx {
             if let Err(e) = writeln!(stream, "{line}") {
@@ -50,7 +51,7 @@ impl Bridge {
     /// An already-attached bridge (the tests' socket pairs); production uses
     /// `deferred` so the event loop need not wait for JS to connect.
     #[allow(dead_code)]
-    pub fn new(stream: UnixStream) -> Self {
+    pub fn new(stream: IpcStream) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         spawn_writer(rx, stream);
         Bridge(tx, Rc::default(), 1)
@@ -64,9 +65,9 @@ impl Bridge {
     /// an app whose first window is opened by the `open-url` listener itself:
     /// host waiting for the connection, connection waiting for the window,
     /// window waiting for the URL.
-    pub fn deferred() -> (Self, std::sync::mpsc::Sender<UnixStream>) {
+    pub fn deferred() -> (Self, std::sync::mpsc::Sender<IpcStream>) {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<UnixStream>();
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<IpcStream>();
         std::thread::spawn(move || {
             // Blocks until the accept thread hands over JS's connection (or
             // every sender drops, when there will never be one).
@@ -120,7 +121,7 @@ mod tests {
         use std::io::{BufRead, BufReader};
         // A cold deep link can be delivered before JS has connected: the line
         // must queue host-side and flush, in order, once the socket attaches.
-        let (host_end, js_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (host_end, js_end) = crate::ipc::IpcStream::pair().unwrap();
         js_end.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let (bridge, attach) = Bridge::deferred();
         bridge.event(1, "open-url", serde_json::json!({ "url": "myapp://open" }));

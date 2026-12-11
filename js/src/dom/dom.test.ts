@@ -12,10 +12,10 @@ let host: net.Socket;
 const loaded: unknown[] = [];
 if (process.env.GPUIJS_DOM_CHECKS) {
   // Accepts the connection, sends font metrics, discards what JS sends; `host.write` sends events.
-  const sock = join(tmpdir(), `gpuijs-dom-${process.pid}.sock`);
+  const sock = process.platform === "win32" ? `\\\\.\\pipe\\gpuijs-dom-${process.pid}` : join(tmpdir(), `gpuijs-dom-${process.pid}.sock`);
   net.createServer((c) => ((host = c), c.write(JSON.stringify({ t: "metrics", regular: null, bold: null }) + "\n"))).listen(sock);
   await new Promise((r) => setTimeout(r, 50));
-  Object.assign(process.env, { GPUIJS_SOCKET: sock, GPUIJS_IN: "/dev/null" });
+  Object.assign(process.env, { GPUIJS_SOCKET: sock, GPUIJS_IN: process.platform === "win32" ? "NUL" : "/dev/null" });
   await import("../env/env.ts");
   document.addEventListener("DOMContentLoaded", () => loaded.push("DOMContentLoaded"));
   addEventListener("load", () => loaded.push("load"));
@@ -366,7 +366,7 @@ if (process.env.GPUIJS_DOM_CHECKS) {
 }
 
 test("DOM APIs work as in a browser", () => {
-  const p = Bun.spawnSync(["bun", import.meta.path], { env: { ...process.env, GPUIJS_DOM_CHECKS: "1" } });
+  const p = Bun.spawnSync([process.execPath, import.meta.path], { env: { ...process.env, GPUIJS_DOM_CHECKS: "1" } });
   if (p.exitCode !== 0) throw new Error(p.stderr.toString());
   expect<unknown>(JSON.parse(p.stdout.toString().trim().split("\n").at(-1)!)).toEqual([]);
 });

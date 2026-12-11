@@ -33,6 +33,22 @@ jobs:
       - name: Verify Three.js and PixiJS 3D framebuffer readback
         run: bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts --readback-only
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - run: cargo test --locked
+      - run: bun run typecheck && bun test src --timeout 15000
+        working-directory: js
+      - run: cargo build --locked --bin gpuijs
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
