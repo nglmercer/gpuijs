@@ -14,7 +14,7 @@ For an input timing, omit `acknowledge`. The reply reports `drawStartMs`, `prese
 
 To measure startup, set `GPUIJS_BENCH_STARTUP` alongside `GPUIJS_BENCH_SOCKET` before launch, then send `{"id":1,"cmd":"startup"}` to the window's bench socket. Use an empty value for the window's first frame alone, or an element ID such as `desktop-app-chrome` to also record the first submitted frame with that element mounted. All times are milliseconds from host entry. `windowReceivedMs` records when the protocol reader got the window request, and `windowRequestedMs` records when the UI loop began handling it. The command also reports sidecar spawn, event loop readiness, window open, and draw, submission and GPU completion for the selected frames. A GPU status of `pending` can be polled and `unavailable` indicates the backend has no completion timestamp. The command reads retained measurements without drawing or forcing layout.
 
-For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
+For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:embedded`, then run `bun tools/run-compatibility.ts --runtime js/dist/embedded-runtime.js` from the repository root. This loads the new bundle in the existing native host.
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.
 
@@ -187,4 +187,3 @@ pointer clicks + pixel sampling + bench `checked` state):
   (`postToggle`). Verified live in the desktop app: per-file toggles,
   Include All on/off, and commit-button counts all track correctly
   (one bench-timing flake observed on rapid successive clicks).
-  `js/embedded-runtime.js` regenerated with `bun run build:embedded`.

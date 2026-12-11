@@ -61,7 +61,7 @@ struct AppInfo {
 /// The JavaScript runtime, bundled with its npm dependencies so a cargo-installed host can run
 /// without a gpuijs source checkout or `node_modules`. `@napi-rs/canvas` stays external and is
 /// only required if an application uses a 2D canvas.
-const EMBEDDED_RUNTIME: &[u8] = include_bytes!("../js/embedded-runtime.js");
+const EMBEDDED_RUNTIME: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/embedded-runtime.js"));
 
 /// Extracts the embedded runtime beside the other temporary launch files. The content hash keeps
 /// host versions apart, and writing a uniquely named file before renaming it makes concurrent
