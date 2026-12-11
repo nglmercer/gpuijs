@@ -24915,6 +24915,7 @@ ${stack}`);
 }
 
 // src/dom/renderer-defaults.ts
+var IMPLICIT_SUBMIT_TYPES = new Set(["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]);
 function createRendererDefaults({
   send,
   instances,
@@ -25107,15 +25108,8 @@ function createRendererDefaults({
       return;
     postToggle(input);
   }
-  const suppressedKeys = new Map;
-  function suppressKey(msg) {
-    suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
-  }
-  function keyDefault(msg, prevented, copy = "window") {
-    if (copy !== "window" || prevented || msg.key != null && editKeydown({ ...msg, key: msg.key }))
-      return;
-    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
-    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100)
+  function keyDefault(msg, prevented) {
+    if (prevented || msg.key != null && editKeydown({ ...msg, key: msg.key }))
       return;
     const menuKey = msg.key === "ContextMenu" || msg.key === "F10" && msg.shiftKey;
     if (menuKey && !msg.repeat && !msg.ctrlKey && !msg.metaKey && !msg.altKey) {
@@ -25251,7 +25245,7 @@ function createRendererDefaults({
       }
       if (source && buttonType !== "submit")
         return;
-    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
+    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input" && IMPLICIT_SUBMIT_TYPES.has(inputTypeOf(target))) {
       source = target;
     }
     if (!source || disabledState(source))
@@ -25277,7 +25271,7 @@ function createRendererDefaults({
       dialog = dialog.parent;
     dialog?.close?.(source.tag === "button" ? source.getAttribute("value") ?? undefined : undefined);
   }
-  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }
 
 // src/dom/renderer-dom-events.ts
@@ -25700,7 +25694,7 @@ function createRendererEvents({
 }) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const instance = (id) => instances.get(id);
-  const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
+  const { activate, preFlip, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
@@ -26148,6 +26142,21 @@ function createRendererEvents({
           msg.repeat = msg.type === "keydown" && kid != null && downKeys.has(kid);
           if (kid != null)
             msg.type === "keydown" ? downKeys.add(kid) : downKeys.delete(kid);
+          const el = state.focused?.isConnected ? state.focused : body;
+          const dom = newDomEvent(msg.type, el, msg, true);
+          captureOutside(dom);
+          const event = fire(el, msg.type, msg, dom.defaultPrevented);
+          if (event.defaultPrevented)
+            dom.preventDefault();
+          if (!event.isPropagationStopped())
+            bubbleDomEvent(dom, el);
+          if (msg.type === "keydown") {
+            const prevented = dom.defaultPrevented || fireKeypress(el, msg);
+            if (!prevented)
+              submitFrom(el, msg);
+            keyDefault(msg, prevented);
+          }
+          return;
         }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
@@ -26164,10 +26173,6 @@ function createRendererEvents({
         }
         if (type === "wheel" && msg.seq != null)
           send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
-        if (type === "keydown") {
-          const keypress = !dom.defaultPrevented && fireKeypress(el ?? body, msg);
-          keyDefault(msg, dom.defaultPrevented || keypress);
-        }
         return;
       }
       if (["copy", "cut", "paste"].includes(msg.type) && msg.seq != null) {
@@ -26207,10 +26212,8 @@ function createRendererEvents({
         submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
-        const keypress = !preventedHere && fireKeypress(target, msg);
-        if (preventedHere || keypress)
-          suppressKey(msg);
-        keyDefault(msg, preventedHere || keypress, "input");
+        if (!preventedHere)
+          fireKeypress(target, msg);
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented))
         activate(target, preToggle?.input ?? null);

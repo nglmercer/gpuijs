@@ -41,9 +41,9 @@ async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe
 
 async function captureDemo(child: Bun.Subprocess) {
   const deadline = Date.now() + timeoutMs;
-  const query = async (bench: Bench, selector: string) => {
-    const reply = await bench.cmd({ cmd: "query", selector }, 1000);
-    return reply.rect as { width: number; height: number; text: string } | null;
+  const query = async (bench: Bench, selector: string, index = 0) => {
+    const reply = await bench.cmd({ cmd: "query", selector, index }, 1000);
+    return reply.rect as { x: number; y: number; width: number; height: number; text: string; value: string | null } | null;
   };
   while (child.exitCode === null && Date.now() < deadline) {
     try {
@@ -61,6 +61,27 @@ async function captureDemo(child: Bun.Subprocess) {
       const size = shot.screenshot as { width: number; height: number } | undefined;
       assert.ok(size, JSON.stringify(shot));
       assert.deepEqual([size.width, size.height], [480, 560], "the native window must use the demo's constructor options");
+      const field = "input[placeholder]";
+      const draft = await query(bench, field);
+      assert.ok(draft && draft.width > 0 && draft.height > 0);
+      const inject = async (input: Record<string, unknown>) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 2000);
+        assert.equal(reply.injected, true, JSON.stringify(reply));
+      };
+      const type = async (word: string) => {
+        for (const text of word) await inject({ kind: "key", text });
+      };
+      await inject({ kind: "click", x: draft.x + draft.width / 2, y: draft.y + draft.height / 2 });
+      await type("midi");
+      assert.equal((await query(bench, field))?.value, "midi");
+      const modifiers = process.platform === "darwin" ? { platform: true } : { control: true };
+      await inject({ kind: "key", text: "a", modifiers });
+      await inject({ kind: "key", text: "backspace" });
+      assert.equal((await query(bench, field))?.value, "");
+      await type("midi");
+      await inject({ kind: "key", text: "enter" });
+      assert.match((await query(bench, "li", 2))?.text ?? "", /^midi/);
+      assert.equal((await query(bench, field))?.value, "");
       return { viewport: [size.width, size.height], heading: title.text, firstTodo: firstTodo!.text };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error;

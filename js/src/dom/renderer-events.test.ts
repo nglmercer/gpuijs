@@ -97,12 +97,10 @@ test("Tab and Shift+Tab move focus through the focusable elements", async () => 
   await tab();
   await tab();
   expect(ids.a.isFocused()).toBe(true);
-  // The same press reported twice — targeted at the field, then at the window — navigates once.
-  r.dispatch({ t: "event", type: "keydown", key: "Tab", id: ids.a.hid });
   r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
   await tick();
   expect(ids.b.isFocused()).toBe(true);
-  // And window copies spaced like real presses all count, even quick ones.
+  // Consecutive native Tab presses each move focus.
   r.dispatch({ t: "event", type: "keydown", key: "Tab", id: 0 });
   await tick();
   expect(ids.c.isFocused()).toBe(true);
@@ -820,6 +818,41 @@ test("a window key reaches the focused element's handlers, then document", async
   delete testGlobals.document;
 });
 
+test("native keys target a focused text input and bubble once", async () => {
+  const doc = new EventTarget();
+  testGlobals.document = doc;
+  const heard: unknown[] = [];
+  const { r } = setup(h("div", null));
+  await tick();
+  const field = r.createElement("input");
+  const next = r.createElement("input");
+  r.body.appendChild(field);
+  r.body.appendChild(next);
+  field.focus();
+  try {
+    field.addEventListener("keydown", testListener((e) => {
+      if (e.key === "Tab") e.preventDefault();
+      heard.push(["field", e.key, e.ctrlKey]);
+    }));
+    for (const type of ["keydown", "keyup"]) {
+      doc.addEventListener(type, testListener((e) => heard.push(["document", type, e.key, e.target === field])));
+    }
+    r.dispatch({ t: "event", type: "keydown", id: 0, key: "a", ctrlKey: true });
+    r.dispatch({ t: "event", type: "keyup", id: 0, key: "a" });
+    r.dispatch({ t: "event", type: "keydown", id: 0, key: "Tab" });
+    expect(heard).toEqual([
+      ["field", "a", true],
+      ["document", "keydown", "a", true],
+      ["document", "keyup", "a", true],
+      ["field", "Tab", false],
+      ["document", "keydown", "Tab", true],
+    ]);
+    expect(r.activeElement()).toBe(field);
+  } finally {
+    delete testGlobals.document;
+  }
+});
+
 test("printable keydowns synthesize cancelable keypress events", async () => {
   const seen: unknown[] = [];
   let box!: HostElement;
@@ -856,8 +889,8 @@ test("DOM listeners hear typing, focus, keys and toggles; boolean props read bac
   doc.addEventListener("keydown", (e) => Object.defineProperty(e, "target", { configurable: true, value: box }));
   r.dispatch({ t: "event", type: "focus", id: field.hid });
   r.dispatch({ t: "event", type: "change", id: field.hid, value: "hi", seq: 1 });
-  r.dispatch({ t: "event", type: "keydown", id: field.hid, key: "Enter" });
-  r.dispatch({ t: "event", type: "keyup", id: field.hid, key: "Enter" });
+  r.dispatch({ t: "event", type: "keydown", id: 0, key: "Enter" });
+  r.dispatch({ t: "event", type: "keyup", id: 0, key: "Enter" });
   r.dispatch({ t: "event", type: "click", id: check.hid });
   expect(heard).toEqual(["focusin:", "input:hi", "keydown:Enter", "keyup:Enter", "change:true"]);
   check.disabled = true;
@@ -990,8 +1023,7 @@ test("showModal opens a dialog in the top layer; Escape cancels and closes it, a
   const wired = requireValue(lastSetProps(opsOf(sent), refs.d.hid), "updated dialog props");
   expect([wired.modal, wired.attrs!.open, r.activeElement()]).toEqual([true, "", refs.field]);
   expect(() => refs.d.show!()).toThrow();
-  // Escape from the focused field: the window copy of its press runs the default action.
-  r.dispatch({ type: "keydown", id: refs.field.hid, key: "Escape" });
+  // Escape in the focused field bubbles before performing the dialog's default action.
   r.dispatch({ type: "keydown", id: 0, key: "Escape" });
   expect([refs.d.open, r.activeElement()]).toEqual([false, refs.opener]);
   await tick();

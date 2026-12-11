@@ -4,7 +4,7 @@ use std::rc::Rc;
 use gpui::actions;
 use gpui::prelude::*;
 use gpui::{
-    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyBinding, KeyDownEvent,
+    App, Bounds, Context, CursorStyle, FocusHandle, Focusable, Hsla, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Window, div, px, relative,
 };
 use serde_json::json;
@@ -309,27 +309,6 @@ impl RangeInput {
     fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
         self.dragging = false;
     }
-
-    fn on_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, _: &mut Context<Self>) {
-        let k = &event.keystroke;
-        let key = match k.key.as_str() {
-            "left" => "ArrowLeft",
-            "right" => "ArrowRight",
-            "up" => "ArrowUp",
-            "down" => "ArrowDown",
-            "home" => "Home",
-            "end" => "End",
-            "pageup" => "PageUp",
-            "pagedown" => "PageDown",
-            _ => return,
-        };
-        let m = &k.modifiers;
-        self.bridge.event(
-            self.id,
-            "keydown",
-            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
-        );
-    }
 }
 
 impl Render for RangeInput {
@@ -391,7 +370,6 @@ impl Render for RangeInput {
             .on_action(cx.listener(Self::page_forward))
             .on_action(cx.listener(Self::home))
             .on_action(cx.listener(Self::end))
-            .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
