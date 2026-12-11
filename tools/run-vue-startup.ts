@@ -41,8 +41,8 @@ async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe
 
 async function captureDemo(child: Bun.Subprocess) {
   const deadline = Date.now() + timeoutMs;
-  const query = async (bench: Bench, selector: string) => {
-    const reply = await bench.cmd({ cmd: "query", selector }, 1000);
+  const query = async (bench: Bench, selector: string, index = 0) => {
+    const reply = await bench.cmd({ cmd: "query", selector, index }, 1000);
     return reply.rect as { x: number; y: number; width: number; height: number; text: string; value: string | null } | null;
   };
   while (child.exitCode === null && Date.now() < deadline) {
@@ -80,7 +80,7 @@ async function captureDemo(child: Bun.Subprocess) {
       assert.equal((await query(bench, field))?.value, "");
       await type("midi");
       await inject({ kind: "key", text: "enter" });
-      assert.match((await query(bench, "li:last-child"))?.text ?? "", /^midi/);
+      assert.match((await query(bench, "li", 2))?.text ?? "", /^midi/);
       assert.equal((await query(bench, field))?.value, "");
       return { viewport: [size.width, size.height], heading: title.text, firstTodo: firstTodo!.text };
     } catch (error) {
