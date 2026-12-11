@@ -675,7 +675,9 @@ export function createRenderer(
     editing.focusChanged(node);
     if (notifyHost) {
       queue({ focus: node?.hid ?? null });
-      flush();
+      // The native renderer applies focus after syncing the commit's control props.
+      // A pending type change must reach it in the same commit as the focus request.
+      flushStyleWrites();
     }
   }
 
