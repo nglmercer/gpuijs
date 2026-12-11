@@ -28,7 +28,7 @@ Make the framework's entry point (`@gpuijs/core/react`, `@gpuijs/core/vue` or `@
 
 ### `gpuijs: create the Window before rendering or touching the document`
 
-Something opened the default window (a `render` call, `document.body`, a `ResizeObserver`) before `new Window(options)`. Create the window first, at the top of `src/main.*`.
+Something rendered, attached content to the document, or requested native layout before `new Window(options)`. Create the window before those operations. Importing the Vue adapter and constructing detached DOM nodes can happen earlier.
 
 ### `gpuijs: an app has one Window for now`
 

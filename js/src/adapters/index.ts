@@ -26,6 +26,7 @@ interface WindowState {
   renderer: Renderer;
   styles: ReturnType<typeof createHead>;
   pending: ReactNode;
+  preWindowFrames: AppFrame[];
 }
 
 const windows = new Map<number, WindowState>();
@@ -77,7 +78,7 @@ function instance(id = 1) {
         globalThis.document?.dispatchEvent?.(new Event("selectionchange"));
       }),
     });
-    state = { renderer, styles, pending: null };
+    state = { renderer, styles, pending: null, preWindowFrames: [] };
     windows.set(id, state);
   }
   return state;
@@ -112,28 +113,40 @@ function connectOnce() {
   });
 }
 
-// Each window opens with the options of the app's `new Window(options)`, or a default one the
-// first time something reaches the host without one. Building DOM doesn't open it: Vue makes a
-// <template> as it loads, before the app's `new Window` runs, and that only goes out at the end
-// of the task.
+// Detached DOM construction can flush before the app entry point runs (Vue creates a
+// <template> while loading). Send that work after choosing the initial window options.
 function open(windowOptions: WindowOptions = {}, id = 1) {
   if (closed.has(id)) return;
   const write = connectOnce();
-  instance(id);
+  const state = instance(id);
   if (opened.has(id)) return;
   opened.add(id);
   write({ t: "window", options: windowOptions, window: id });
   const css = appCss();
   if (css != null) write({ t: "css", text: rewriteCss(css), window: id });
+  for (const frame of state.preWindowFrames) write(frame);
+  state.preWindowFrames.length = 0;
 }
 
 const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
 
 function toHost(msg: AppFrame) {
-  const write = connectOnce();
   // Shell calls do not open a window: after the last one closes, `app.quit()` must not recreate one.
-  if (!SHELL_MESSAGES.has(msg.t)) open({}, msg.window || 1);
-  write(msg);
+  if (SHELL_MESSAGES.has(msg.t)) return connectOnce()(msg);
+
+  const id = msg.window || 1;
+  if (!opened.has(id)) {
+    const state = instance(id);
+    // Retain detached nodes, pixels and injected styles until an explicit window or the
+    // first attachment to the native document. Preserve their order for later mounts.
+    if (msg.t === "styles" || msg.t === "pixels" ||
+        (msg.t === "commit" && !state.renderer.hasConnectedInsertion(msg.ops))) {
+      state.preWindowFrames.push(msg);
+      return;
+    }
+    open({}, id);
+  }
+  connectOnce()(msg);
 }
 
 // Stock DOM runtimes ask one global `document` to create nodes. While they mount into a window,

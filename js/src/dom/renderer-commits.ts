@@ -89,7 +89,7 @@ export function createRendererCommits({ offscreen, send, instances, wire, syncEd
   // Blocks until the host has laid out everything sent so far, then takes every measured rect: a
   // browser's forced layout. Outside the host (tests) there is nothing to wait for.
   function syncLayout(node: HostElement, point?: readonly [number, number], stack?: true) {
-    if (hostClosed || !process.env.GPUIJS_SYNC) return;
+    if (hostClosed || !node.isConnected || !process.env.GPUIJS_SYNC) return;
     const started = process.env.GPUIJS_PROFILE === undefined ? undefined : performance.now();
     flushForRead();
     send({ t: "sync", point, stack });

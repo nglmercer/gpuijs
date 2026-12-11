@@ -74,6 +74,10 @@ jobs:
         env:
           GPUIJS_TEST_COMPOSITOR: weston
         run: tools/run-linux-surface-checks.sh
+      - name: Verify Vue startup uses the app's native window options
+        env:
+          GPUIJS_TEST_COMPOSITOR: weston
+        run: tools/run-linux-surface-checks.sh --vue
       - name: Verify Three.js and PixiJS 3D glTF rendering
         env:
           GPUIJS_TEST_COMPOSITOR: weston
