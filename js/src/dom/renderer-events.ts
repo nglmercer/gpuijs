@@ -72,7 +72,7 @@ export function createRendererEvents({
 }: EventRoutingOptions) {
   const { fire, domEvent, newDomEvent, bubbleDomEvent } = domEvents;
   const instance = (id: number) => instances.get(id);
-  const { activate, preFlip, suppressKey, keyDefault, submitFrom } = defaults;
+  const { activate, preFlip, keyDefault, submitFrom } = defaults;
   const { setHidden, runFrame, settleSoon, notifySelection } = frames;
   let dark = false;
   let scale = 1;
@@ -548,15 +548,24 @@ export function createRendererEvents({
         return;
       }
       if (target === html) {
-        // Window-level keys go to the app's `document` listeners (Escape to dismiss, shortcuts),
-        // from the element JS focused, as a browser targets the active element: MUI's menus close
-        // on Escape and move on arrow keys in their own onKeyDown. Fields report their own keys.
-        // `keyup` arrives here on the physical release (the host's root listener), never with
-        // its keydown: held-key repeats are keydowns with `repeat` set and no keyup between.
+        // The native window delivers one report per key event. Route it through the
+        // focused element, including native fields, before it reaches document and window.
         if (msg.type === "keydown" || msg.type === "keyup") {
           const kid = msg.key?.length === 1 ? msg.key.toLowerCase() : msg.key;
           msg.repeat = msg.type === "keydown" && kid != null && downKeys.has(kid);
           if (kid != null) msg.type === "keydown" ? downKeys.add(kid) : downKeys.delete(kid);
+          const el = state.focused?.isConnected ? state.focused : body;
+          const dom = newDomEvent(msg.type, el, msg, true);
+          captureOutside(dom);
+          const event = fire(el, msg.type, msg, dom.defaultPrevented);
+          if (event.defaultPrevented) dom.preventDefault();
+          if (!event.isPropagationStopped()) bubbleDomEvent(dom, el);
+          if (msg.type === "keydown") {
+            const prevented = dom.defaultPrevented || fireKeypress(el, msg);
+            if (!prevented) submitFrom(el, msg);
+            keyDefault(msg, prevented);
+          }
+          return;
         }
         const { t, id, type, ...init } = msg;
         const dom = makeDomEvent(type, { bubbles: true, cancelable: true }, init);
@@ -572,10 +581,6 @@ export function createRendererEvents({
         // A window-level wheel (rare: the host reports wheels from the wired element) is
         // answered like any other, so canceling it stops the host's scrolling too.
         if (type === "wheel" && msg.seq != null) send({ t: "wheel", seq: msg.seq, prevented: dom.defaultPrevented });
-        if (type === "keydown") {
-          const keypress = !dom.defaultPrevented && fireKeypress(el ?? body, msg);
-          keyDefault(msg, dom.defaultPrevented || keypress);
-        }
         return;
       }
       // Browser order: `document`'s capture listeners, React's handlers, then DOM listeners bubbling
@@ -630,9 +635,7 @@ export function createRendererEvents({
       if (!event.defaultPrevented) submitFrom(target, msg);
       if (msg.type === "keydown") {
         const preventedHere = event.defaultPrevented || dom.some((e) => e.defaultPrevented);
-        const keypress = !preventedHere && fireKeypress(target, msg);
-        if (preventedHere || keypress) suppressKey(msg);
-        keyDefault(msg, preventedHere || keypress, "input");
+        if (!preventedHere) fireKeypress(target, msg);
       }
       if (msg.type === "click" && !event.defaultPrevented && !dom.some((e) => e.defaultPrevented)) activate(target, preToggle?.input ?? null);
       else if (preToggle) preToggle.undo();
