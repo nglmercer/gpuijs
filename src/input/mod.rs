@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EntityInputHandler, FocusHandle, Focusable, KeyBinding,
-    KeyDownEvent, KeyUpEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
+    KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     SharedString, TransformationMatrix, Window, actions, point, px, size,
 };
 use layout::Layout;
@@ -462,43 +462,6 @@ impl TextInput {
                 _ => {}
             }
         }
-        let key = match event.keystroke.key.as_str() {
-            "enter" => "Enter",
-            "escape" => "Escape",
-            "tab" => "Tab",
-            "up" => "ArrowUp",
-            "down" => "ArrowDown",
-            _ => return,
-        };
-        // Always reported: JS bubbles it, and an ancestor may listen (cmdk's list navigation).
-        // With the modifiers, as the window observer reports them, so both reports of the same
-        // press carry the same signature.
-        let m = &event.keystroke.modifiers;
-        self.bridge.event(
-            self.id,
-            "keydown",
-            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
-        );
-    }
-
-    /// The physical release of a key `on_key_down` reports: the same subset, on release, so
-    /// a field's `onKeyUp` and DOM `keyup` listeners hear the real timing (auto-repeat
-    /// pairs never reach here — the platform layer filters them).
-    fn on_key_up(&mut self, event: &KeyUpEvent, _window: &mut Window, _cx: &mut Context<Self>) {
-        let key = match event.keystroke.key.as_str() {
-            "enter" => "Enter",
-            "escape" => "Escape",
-            "tab" => "Tab",
-            "up" => "ArrowUp",
-            "down" => "ArrowDown",
-            _ => return,
-        };
-        let m = &event.keystroke.modifiers;
-        self.bridge.event(
-            self.id,
-            "keyup",
-            json!({ "key": key, "metaKey": m.platform, "ctrlKey": m.control, "shiftKey": m.shift, "altKey": m.alt }),
-        );
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {

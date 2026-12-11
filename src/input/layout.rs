@@ -608,8 +608,7 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
-            .on_key_down(cx.listener(Self::on_key_down))
-            .on_key_up(cx.listener(Self::on_key_up));
+            .on_key_down(cx.listener(Self::on_key_down));
         if self.inert.get() {
             return finish_text_input(el, self, spinner_visible, cx);
         }

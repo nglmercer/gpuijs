@@ -11,6 +11,8 @@ import { subtree } from "./wire-props.ts";
 import type { RendererEventState } from "./renderer-events.ts";
 import type { createRendererDomEvents, RendererReport } from "./renderer-dom-events.ts";
 
+const IMPLICIT_SUBMIT_TYPES = new Set(["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]);
+
 interface DefaultActionsOptions {
   send(frame: AppFrame): void;
   instances: ReadonlyMap<number | null | undefined, HostElement>;
@@ -205,19 +207,8 @@ export function createRendererDefaults({
 
   // A key's default action once its listeners let it: Escape closes the topmost modal
   // dialog, and Tab moves focus through the focusable elements.
-  // A press in a native field is reported twice — targeted at the field, and at the window —
-  // so the field-targeted copy never runs the default: the window copy always follows, and a
-  // held key's repeats then count in full, wherever focus is.
-  // A press a field listener cancelled suppresses the default its window copy would run.
-  const suppressedKeys = new Map<string, number>();
-  function suppressKey(msg: RendererReport) {
-    suppressedKeys.set(msg.key + (msg.shiftKey ? "+shift" : ""), performance.now());
-  }
-
-  function keyDefault(msg: RendererReport, prevented: boolean, copy: "window" | "input" = "window") {
-    if (copy !== "window" || prevented || (msg.key != null && editKeydown({ ...msg, key: msg.key }))) return;
-    const sig0 = msg.key + (msg.shiftKey ? "+shift" : "");
-    if (performance.now() - (suppressedKeys.get(sig0) ?? -1000) < 100) return;
+  function keyDefault(msg: RendererReport, prevented: boolean) {
+    if (prevented || (msg.key != null && editKeydown({ ...msg, key: msg.key }))) return;
     const menuKey = msg.key === "ContextMenu" || (msg.key === "F10" && msg.shiftKey);
     if (menuKey && !msg.repeat && !msg.ctrlKey && !msg.metaKey && !msg.altKey) {
       const target = state.focused && instances.has(state.focused.hid) ? state.focused : body;
@@ -368,7 +359,7 @@ export function createRendererDefaults({
         return;
       }
       if (source && buttonType !== "submit") return;
-    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input") {
+    } else if (msg.type === "keydown" && msg.key === "Enter" && target.tag === "input" && IMPLICIT_SUBMIT_TYPES.has(inputTypeOf(target))) {
       source = target;
     }
     if (!source || disabledState(source)) return;
@@ -389,5 +380,5 @@ export function createRendererDefaults({
     dialog?.close?.(source.tag === "button" ? (source.getAttribute("value") ?? undefined) : undefined);
   }
 
-  return { activate, preFlip, suppressKey, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
+  return { activate, preFlip, keyDefault, filePickerAnswer, textareaResize, delegatedSubmit, dispatchSubmit, dispatchReset, resetFormControls, submitFrom };
 }
