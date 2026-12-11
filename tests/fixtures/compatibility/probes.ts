@@ -2376,6 +2376,39 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       } finally {
         input.remove();
       }
+    } }, { name: "Forms · Native datetime-local input picks a calendar day with its time", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.setAttribute("type", "datetime-local");
+      input.value = "2024-06-15T10:30";
+      input.style.cssText = "position:fixed;left:26px;top:460px;width:170px;height:22px;z-index:30";
+      document.body.append(input);
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      const click = async (x: number, y: number) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 900);
+        equal(reply.injected, true);
+        await frames();
+      };
+      try {
+        const rect = input.getBoundingClientRect();
+        await click(rect.right - 8, rect.y + rect.height / 2);
+        // The view opens on the value's month: June 2024 started on a Saturday (weekday 6).
+        const index = 6 + 15 - 1;
+        const [row, col] = [Math.floor(index / 7), index % 7];
+        const panelX = rect.x;
+        const panelY = rect.bottom + 4;
+        await click(panelX + 8 + col * 26 + 12, panelY + 32 + 16 + row * 22 + 10);
+        equal(input.value, "2024-06-15T10:30");
+        // Selecting a day keeps the popup open for the time rows: stepping the hour commits live.
+        // June 2024 needs six day rows (146px of grid); the time rows follow after a 4px margin.
+        await click(panelX + 122, panelY + 32 + 146 + 4 + 9);
+        equal(input.value, "2024-06-15T11:30");
+      } finally {
+        input.remove();
+      }
     } }, { name: "Forms · Native time input steps its picker rows", timeoutMs: 8000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const input = document.createElement("input");
