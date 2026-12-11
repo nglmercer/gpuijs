@@ -4429,7 +4429,7 @@ impl Window {
         };
 
         let press = matches!(event, PlatformInput::MouseDown(_));
-        let discrete = press || matches!(event, PlatformInput::MouseUp(_) | PlatformInput::KeyDown(_));
+        let discrete = press || matches!(event, PlatformInput::KeyDown(_));
         let prepare = if discrete { self.before_discrete_input.clone() } else { None };
         if let Some(prepare) = &prepare {
             prepare(self, cx);
@@ -4449,9 +4449,9 @@ impl Window {
             default_prevented: self.default_prevented,
         };
 
-        // An input method can commit text without sending a Window key event first.
-        if press && self.focus != focus && let Some(prepare) = &prepare {
-            prepare(self, cx);
+        // Refresh the platform input handler before an IME commit, after deferred pointerdown.
+        if press && self.focus != focus && let Some(prepare) = prepare {
+            self.defer(cx, move |window, cx| prepare(window, cx));
         }
         result
     }

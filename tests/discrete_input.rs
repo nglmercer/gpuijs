@@ -1,6 +1,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use gpui::ParentElement;
 use gpui::{
     Context, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     PlatformInput, Render, Styled, TestAppContext, Window, div, point, px,
