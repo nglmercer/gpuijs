@@ -11,3 +11,5 @@ examples/mui-dashboard/src/shared-theme/
 /npm/*/gpuijs
 /npm/*/LICENSE
 /js/LICENSE
+/js/dist/
+/js/embedded-runtime.js

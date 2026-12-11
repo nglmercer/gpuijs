@@ -54,8 +54,9 @@ cd js
 bun run check           # Strict TypeScript check and the Bun test suite
 ```
 
-Bun loads the package's TypeScript source directly. After changing the runtime, run
-`bun run build:embedded` in `js/` to regenerate the bundle embedded in the Rust host.
+Bun loads the package's TypeScript source directly. Cargo generates the embedded runtime in its
+build directory when the runtime source changes. To test JavaScript changes with an existing
+host, run `bun run build:embedded` in `js/` to generate the local `js/dist/embedded-runtime.js`.
 
 Run an example to check a change end to end:
 
