@@ -1540,10 +1540,12 @@ impl Window {
 
     /// gpuijs patch: draws and presents now, outside the display link, so a frame answering input
     /// reaches the GPU at once rather than at the next refresh (and is shown at the one after).
-    /// Only when something changed, and at most once per 8 ms: faster input waits for the display
-    /// link as usual.
+    /// A synchronous layout read may already have drawn what changed. Present that scene
+    /// when the JS turn releases its hold. Rate-limit eager presentation to one per 8 ms.
     pub fn draw_and_present_now(&mut self, cx: &mut App) {
-        if !self.invalidator.is_dirty()
+        let dirty = self.invalidator.is_dirty();
+        if self.presentation_held()
+            || !(dirty || self.needs_present.get())
             || self
                 .last_eager_present
                 .get()
@@ -1552,9 +1554,11 @@ impl Window {
             return;
         }
         self.last_eager_present.set(Some(Instant::now()));
-        let arena_clear_needed = self.draw_settled(cx);
+        let arena_clear_needed = dirty.then(|| self.draw_settled(cx));
         self.present();
-        arena_clear_needed.clear();
+        if let Some(arena_clear_needed) = arena_clear_needed {
+            arena_clear_needed.clear();
+        }
     }
 
     /// gpuijs patch: draws the current scene settled, then captures it
