@@ -14,13 +14,16 @@ struct Control {
 impl Render for Control {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let presses = self.presses.clone();
-        div()
-            .absolute()
-            .left(px(self.left.get()))
-            .size(px(40.))
-            .on_mouse_down(MouseButton::Left, move |_, _, _| {
-                presses.set(presses.get() + 1)
-            })
+        div().relative().size_full().child(
+            div()
+                .absolute()
+                .left(px(self.left.get()))
+                .top(px(0.))
+                .size(px(40.))
+                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                    presses.set(presses.get() + 1)
+                }),
+        )
     }
 }
 
