@@ -7,7 +7,7 @@
 
 import type { CommitOp, WireProps } from "./messages.ts";
 
-const OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11, smoothscroll: 12 };
+const OPS = { el: 1, txt: 2, set: 3, settext: 4, append: 5, insert: 6, remove: 7, detach: 8, focus: 9, hover: 10, scroll: 11, smoothscroll: 12, picker: 13 };
 const CLASS = 1 << 0;
 const ID = 1 << 1;
 const STYLE = 1 << 2;
@@ -148,6 +148,9 @@ export function encodeCommit(ops: readonly CommitOp[], head = 0) {
       triple(OPS.scroll, op.scroll);
     } else if ("smoothscroll" in op) {
       triple(OPS.smoothscroll, op.smoothscroll);
+    } else if ("picker" in op) {
+      u8(OPS.picker);
+      u32(op.picker);
     } else if ("focus" in op) {
       u8(OPS.focus);
       maybe(op.focus);

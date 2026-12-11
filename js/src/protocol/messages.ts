@@ -29,7 +29,8 @@ export type CommitOp =
   | { focus: NodeId | null }
   | { hover: NodeId | null }
   | { scroll: readonly [id: NodeId, x: number, y: number] }
-  | { smoothscroll: readonly [id: NodeId, x: number, y: number] };
+  | { smoothscroll: readonly [id: NodeId, x: number, y: number] }
+  | { picker: NodeId };
 
 export type JsonValue = null | boolean | number | string | readonly JsonValue[] | JsonObject;
 export type JsonObject = { readonly [key: string]: JsonValue | undefined };

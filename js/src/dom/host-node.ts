@@ -50,6 +50,7 @@ export interface NodeOperations {
   setText(node: HostElement, text: string, change?: TextChange): void;
   release(node: HostElement): void;
   scroll(node: HostElement, where: [number, number], smooth?: boolean): void;
+  openPicker?(node: HostElement): void;
   treeLayoutPending?(): boolean;
   stylesPending(): boolean;
   inspectStyle?(id: number, custom?: string): InspectedStyle | string | null;
@@ -475,10 +476,17 @@ export const HostNode = {
     this.dom.touch(this);
   },
   showPicker() {
-    if (!isFileInput(this)) {
+    if (isFileInput(this)) {
+      this.click();
+      return;
+    }
+    const type = inputTypeOf(this);
+    if (!["color", "date", "time", "datetime-local"].includes(type)) {
       throw selectionError("Failed to execute 'showPicker' on 'HTMLInputElement': This input element does not support the picker.");
     }
-    this.click();
+    // The popup is host chrome and stays open while the control is focused.
+    this.focus();
+    this.dom.openPicker?.(this);
   },
   // The native selection: reads are what the host last reported (typed, clicked or set here),
   // writes drive the host's caret at once. Types with no selection (range, number, …) read

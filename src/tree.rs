@@ -276,7 +276,7 @@ impl Tree {
             }
             Op::Detach(parent, child) => self.detach(parent, child),
             // Focus is UI state, handled by the renderer.
-            Op::Focus(_) | Op::Hover(_) | Op::Scroll(..) | Op::Smoothscroll(..) => {}
+            Op::Focus(_) | Op::Hover(_) | Op::Scroll(..) | Op::Smoothscroll(..) | Op::Picker(_) => {}
         }
     }
 

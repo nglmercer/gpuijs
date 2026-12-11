@@ -58,6 +58,7 @@ type HostDom = NodeOperations & {
   dialogOpened(node: HostElement): void;
   dialogClosed(node: HostElement): void;
   dialogEvent(node: HostElement, type: "close" | "cancel"): boolean;
+  openPicker(node: HostElement): void;
   decodeImage(node: HostElement): void;
   probeImage(node: HostElement): void;
   loadImage(node: HostElement): Promise<void>;
@@ -254,6 +255,12 @@ export function createRenderer(
     scroll(n, [x, y], smooth) {
       if (!live(n)) return;
       queue(smooth ? { smoothscroll: [n.hid, x, y] } : { scroll: [n.hid, x, y] });
+      later();
+    },
+    // `showPicker()`: the host opens the control's internal picker popup.
+    openPicker(n) {
+      if (!live(n)) return;
+      queue({ picker: n.hid });
       later();
     },
     // A field's selection set from JS: pending commits (a `setRangeText` value) go first, so

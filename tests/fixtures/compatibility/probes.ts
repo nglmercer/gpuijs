@@ -2318,6 +2318,27 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       } finally {
         input.remove();
       }
+    } }, { name: "Forms · showPicker opens the color picker without a native press", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.setAttribute("type", "color");
+      input.value = "#00ff00";
+      input.style.cssText = "position:fixed;left:26px;top:330px;width:80px;height:22px;z-index:30";
+      document.body.append(input);
+      try {
+        (input as unknown as { showPicker(): void }).showPicker();
+        await untilFrame(signal);
+        await untilFrame(signal);
+        await untilFrame(signal);
+        const rect = input.getBoundingClientRect();
+        const panelX = rect.x;
+        const panelY = rect.bottom + 4;
+        const path = "/tmp/gpuijs-showpicker-compat.png";
+        // The hue of #00ff00 is green: the square's top-right is green, proving the popup opened.
+        await expectPixelNear(bench, path, panelX + 8 + 170, panelY + 8 + 4, [5, 245, 5, 255]);
+      } finally {
+        input.remove();
+      }
     } }, { name: "Forms · Native date input picks a calendar day", timeoutMs: 8000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const input = document.createElement("input");

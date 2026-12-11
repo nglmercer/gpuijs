@@ -343,6 +343,21 @@ test("host textarea resize gestures write the inline size", async () => {
   expect(area.style.height).toBe("50px");
 });
 
+test("showPicker sends the picker op for color, date, time and datetime-local inputs", async () => {
+  for (const type of ["color", "date", "time", "datetime-local"]) {
+    let input!: HostElement;
+    const { sent } = setup(h("input", { type, ref: (n) => (input = n) }));
+    await tick();
+    (input as unknown as { showPicker(): void }).showPicker();
+    await tick();
+    expect(opsOf(sent)).toContainEqual({ picker: hostId(input) });
+  }
+  let plain!: HostElement;
+  setup(h("input", { type: "text", ref: (n) => (plain = n) }));
+  await tick();
+  expect(() => (plain as unknown as { showPicker(): void }).showPicker()).toThrow(/does not support the picker/);
+});
+
 test("clicking a file input opens the native picker and selects its reply", async () => {
   const dir = await mkdtemp(join(tmpdir(), "gpuijs-file-picker-"));
   try {

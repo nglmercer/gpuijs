@@ -163,6 +163,12 @@ impl Root {
                             self.pending_focus = Some(*target);
                             continue;
                         }
+                        Op::Picker(id) => {
+                            if let Some(input) = self.inputs.get(id) {
+                                input.entity.update(cx, |input, cx| input.open_picker(cx));
+                            }
+                            continue;
+                        }
                         Op::Scroll(id, x, y) | Op::Smoothscroll(id, x, y) => {
                             if self.tree.nodes.contains_key(id) {
                                 set_scroll(

@@ -146,6 +146,8 @@ pub enum Op {
     Scroll(u64, u32, u32),
     /// Smooth scroll toward the given offset on the host's animation frames.
     Smoothscroll(u64, u32, u32),
+    /// `showPicker()`: open the control's internal picker popup.
+    Picker(u64),
 }
 
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
@@ -307,6 +309,7 @@ impl<'a> Reader<'a> {
             10 => Op::Hover(self.maybe_id()?),
             11 => Op::Scroll(self.id()?, self.u32()?, self.u32()?),
             12 => Op::Smoothscroll(self.id()?, self.u32()?, self.u32()?),
+            13 => Op::Picker(self.id()?),
             code => bail!("unknown op code {code} at byte {}", self.at - 1),
         })
     }
