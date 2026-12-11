@@ -54,7 +54,10 @@ export async function runProbes(probes: Probe[], onResult: (result: ProbeResult)
     onStart?.(probe.name);
     const start = performance.now();
     const lifetime = new AbortController();
-    const timeoutMs = probe.timeoutMs ?? 1500;
+    // Software-rendered VMs need the same probes with looser deadlines: scale every probe
+    // timeout with GPUIJS_COMPAT_TIME_SCALE (default 1) instead of editing each case.
+    const scale = Number(process.env.GPUIJS_COMPAT_TIME_SCALE ?? 1) || 1;
+    const timeoutMs = (probe.timeoutMs ?? 1500) * scale;
     const deadline = new Error(`No result within ${timeoutMs} ms`);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const result: ProbeResult = { name: probe.name, status: "passed", ms: 0 };

@@ -68,6 +68,7 @@ export class Bench {
 
   cmd(payload: Record<string, unknown>, timeoutMs = 30_000): Promise<BenchReply> {
     if (this.failure) return Promise.reject(this.failure);
+    timeoutMs *= Number(process.env.GPUIJS_COMPAT_TIME_SCALE ?? 1) || 1;
     const id = this.nextId++;
     return new Promise((resolveP, rejectP) => {
       const timer = setTimeout(() => {
