@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    AppContext, Context, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
+    Context, InteractiveElement, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     PlatformInput, Render, Styled, TestAppContext, Window, div, point, px,
 };
 
@@ -37,17 +37,20 @@ fn dispatches_a_press_against_pending_layout(cx: &mut TestAppContext) {
 
         // The application has applied state changes but is still coalescing its frame.
         left.set(50.);
-        window.on_before_discrete_input(|window, cx| window.draw_settled(cx).clear());
-        window.simulate_platform_input(
+        let press = || {
             PlatformInput::MouseDown(MouseDownEvent {
                 button: MouseButton::Left,
                 position: point(px(65.), px(15.)),
                 modifiers: Modifiers::default(),
                 click_count: 1,
                 first_mouse: false,
-            }),
-            cx,
-        );
+            })
+        };
+        window.simulate_platform_input(press(), cx);
+        assert_eq!(presses.get(), 0);
+
+        window.on_before_discrete_input(|window, cx| window.draw_settled(cx).clear());
+        window.simulate_platform_input(press(), cx);
         assert_eq!(presses.get(), 1);
     });
 }
