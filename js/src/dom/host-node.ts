@@ -6,7 +6,7 @@ import { settleKids, type ChildList } from "./child-list.ts";
 import { isContentEditable, normalizeText, replaceData, splitText, substringData, type EditingNode, type TextChange } from "./editing.ts";
 import { propagate, type Listener } from "./event-dispatch.ts";
 import { WIRE_FOR_DOM } from "./event-mapping.ts";
-import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDateInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, dateStepIsAny, formatDateValue, numberValueForReading, on, optionDisabled, parseDateValue, parseTemporalValue, sanitizeColorValue, sanitizeDateValue, sanitizeNumberValue, sanitizeRange, sanitizeTemporalValue, selectionSupported, steppedDateValue, steppedInputValue, steppedTemporalValue, temporalStepIsAny, temporalTypeOf, temporalValueAsDateMs, formatTemporalValue } from "./form-fields.ts";
+import { checkable, clampSelectionIndex, inputTypeOf, isColorInput, isDateInput, isDraggableNode, isFileInput, isRangeInput, controlWriteValue, dateStepIsAny, formatDateValue, numberValueForReading, on, optionDisabled, parseDateValue, parseTemporalValue, sanitizeColorValue, sanitizeDateValue, sanitizeNumberValue, sanitizeRange, sanitizeTemporalValue, selectionSupported, radioGroupUnchecked, steppedDateValue, steppedInputValue, steppedTemporalValue, temporalStepIsAny, temporalTypeOf, temporalValueAsDateMs, formatTemporalValue } from "./form-fields.ts";
 import { osFileFromPath } from "./data-transfer.ts";
 import { fileList, GPUiJSFileList } from "./file-list.ts";
 import type { createHead } from "./head.ts";
@@ -69,6 +69,8 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   _classList?: ReturnType<typeof import("./inline-style.ts").writableClassList>;
   classList: ReturnType<typeof import("./inline-style.ts").writableClassList>;
   checked?: boolean;
+  indeterminate?: boolean;
+  matchesIndeterminate?(): boolean;
   disabled?: boolean;
   open?: boolean;
   wasOpen?: boolean | null;
@@ -187,6 +189,7 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   listeners?: Record<string, Listener[]>;
   handlers?: Record<string, { f: Function; listener: EventListener } | null>;
   _checked?: boolean;
+  _indeterminate?: boolean;
   _value?: unknown;
   written?: unknown;
   _files?: GPUiJSFileList;
@@ -346,10 +349,35 @@ export const HostNode = {
   },
   set checked(v: boolean) {
     this._checked = Boolean(v);
+    this.dom.touch(this);
+  },
+  // IDL-only on inputs, as in a browser: even `indeterminate="false"` does not reflect here.
+  get indeterminate() {
+    return this.tag === "input" && Boolean(this._indeterminate);
+  },
+  set indeterminate(v: boolean) {
+    if (this.tag !== "input") return;
+    this._indeterminate = Boolean(v);
+    this.dom.touch(this);
+  },
+  matchesIndeterminate() {
+    if (this.tag === "progress") return this.getAttribute("value") === null;
+    if (this.tag !== "input") return false;
+    const type = inputTypeOf(this);
+    if (type === "checkbox") return Boolean(this._indeterminate);
+    if (type === "radio") return radioGroupUnchecked(this);
+    return false;
   },
   // An input's text. A script writing it (flatpickr shows the picked dates) shows it in the host.
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "progress") {
+      const maxRaw = Number(this.getAttribute("max") ?? 1);
+      const max = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : 1;
+      const raw = this.getAttribute("value");
+      const num = Number(raw);
+      return raw === null || !Number.isFinite(num) ? 0 : Math.min(Math.max(num, 0), max);
+    }
     if (this.tag === "option") {
       return this.getAttribute("value") ?? (this.textContent ?? "").trim().replace(/[\t\n\f\r ]+/g, " ");
     }
@@ -399,6 +427,12 @@ export const HostNode = {
     return field || this.tag === "button" ? "" : undefined;
   },
   set value(v: unknown) {
+    if (this.tag === "progress") {
+      const num = Number(v);
+      if (!Number.isFinite(num)) throw new TypeError("Failed to set the 'value' property on 'HTMLProgressElement': The provided double value is non-finite.");
+      this.setAttribute("value", String(Math.max(0, num)));
+      return;
+    }
     if (this.tag === "option") {
       this.setAttribute("value", v);
       return;

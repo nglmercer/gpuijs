@@ -11,6 +11,7 @@ interface SelectorNode {
   isFocused?(): boolean;
   isFocusVisible?(): boolean;
   hasFocusWithin?(): boolean;
+  matchesIndeterminate?(): boolean;
 }
 
 type Combinator = " " | ">" | "+" | "~";
@@ -109,7 +110,7 @@ const unescape = (s?: string) => s?.replace(decodeEscape, (escape: string) => {
 });
 const IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
 const COMPOUND = new RegExp(
-  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus)\b`,
+  String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus|indeterminate)\b`,
   "iy",
 );
 function parseCompound(text: string): Test {
@@ -144,6 +145,7 @@ function parseCompound(text: string): Test {
         case "focus": tests.push((n) => n.isFocused?.() === true); break;
         case "focus-visible": tests.push((n) => n.isFocusVisible?.() === true); break;
         case "focus-within": tests.push((n) => n.hasFocusWithin?.() === true); break;
+        case "indeterminate": tests.push((n) => n.matchesIndeterminate?.() === true); break;
       }
     }
   }

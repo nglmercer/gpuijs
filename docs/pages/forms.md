@@ -111,6 +111,8 @@ A controlled input (`checked={...}`) shows what React renders next, as react-dom
 
 `:checked` matches checked inputs, so sibling selectors like `peer-checked:` in Tailwind work. That's also how "hidden native input plus styled dot" radio patterns work (an `sr-only` input inside a `<label>`).
 
+`input.indeterminate` is an IDL-only property: it never appears as a content attribute. On a checkbox it matches `:indeterminate` and draws the browser-style dash; clicking the checkbox clears it, and a canceled click restores it. On radios the property exists but does not drive `:indeterminate`: an unchecked radio group (same nonempty name, tree and form owner) matches instead, while empty-named radios each form their own group. A `<progress>` without a `value` attribute is also `:indeterminate`; assigning `progress.value` reflects the attribute and removing it makes the progress indeterminate again.
+
 ## Range
 
 ```tsx

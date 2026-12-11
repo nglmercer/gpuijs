@@ -92,6 +92,42 @@ export function selectionSupported(n: Control) {
 }
 export const isRangeInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "range";
 export const isFileInput = (n: Control) => n.tag === "input" && inputTypeOf(n) === "file";
+
+function treeRoot<Node extends ControlTree<Node>>(node: Node): Node {
+  while (node.parent) node = node.parent;
+  return node;
+}
+
+function subtreeOf<Node extends ControlTree<Node>>(root: Node): Node[] {
+  return [root, ...(root.kids ?? []).filter((child) => child.tag).flatMap(subtreeOf)];
+}
+
+/** The form owner radio grouping uses: a `form` attribute's form in the same tree when connected,
+ * else the nearest form ancestor. Mirrors `createForms`' owner rules without needing live ids. */
+export function formOwnerOf<Node extends ControlTree<Node> & { isConnected?: boolean }>(node: Node): Node | null {
+  const id = node.getAttribute("form");
+  if (id !== null && node.isConnected) {
+    if (!id) return null;
+    const owner = subtreeOf(treeRoot(node)).find((candidate) => candidate.getAttribute("id") === id);
+    return owner?.tag === "form" ? owner : null;
+  }
+  for (let parent = node.parent; parent; parent = parent.parent) if (parent.tag === "form") return parent;
+  return null;
+}
+
+/** `:indeterminate` for a radio is a group state: no checked radio with the same nonempty
+ * name, tree root and form owner. Empty-named radios are each their own group. */
+export function radioGroupUnchecked<Node extends ControlTree<Node> & { isConnected?: boolean; checked?: boolean; props?: Props }>(node: Node): boolean {
+  if (node.tag !== "input" || inputTypeOf(node) !== "radio") return false;
+  const name = node.getAttribute("name");
+  if (!name) return !node.checked;
+  const owner = formOwnerOf(node);
+  const group = subtreeOf(treeRoot(node)).filter((candidate) =>
+    candidate.tag === "input" && inputTypeOf(candidate) === "radio" &&
+    candidate.getAttribute("name") === name && formOwnerOf(candidate) === owner,
+  );
+  return !group.some((candidate) => candidate.checked);
+}
 export function rangeSpecOf(n: Control) {
   const num = (k: string, d: number) => {
     const raw = n.props?.[k] ?? n.getAttribute?.(k);

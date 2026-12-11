@@ -2204,7 +2204,54 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         filter.value = previous;
       }
     } },
-    ...(socket ? [{ name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
+    ...(socket ? [{ name: "Forms · Native indeterminate states paint and update", timeoutMs: 6000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const style = document.createElement("style");
+      style.textContent = ".compat-indeterminate-radio:indeterminate { background-color: rgb(255, 0, 0); }";
+      document.head.append(style);
+      const checkbox = document.createElement("input");
+      checkbox.setAttribute("type", "checkbox");
+      checkbox.style.cssText = "position:fixed;left:26px;top:252px;z-index:30";
+      const radios = [0, 1].map((i) => {
+        const input = document.createElement("input");
+        input.setAttribute("type", "radio");
+        input.setAttribute("name", "compat-indeterminate-group");
+        input.className = "compat-indeterminate-radio";
+        input.style.cssText = `position:fixed;left:${60 + i * 24}px;top:252px;z-index:30`;
+        document.body.append(input);
+        return input;
+      });
+      document.body.append(checkbox);
+      const path = "/tmp/gpuijs-indeterminate-compat.png";
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        checkbox.indeterminate = true;
+        equal(checkbox.matches(":indeterminate"), true);
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [true, true]);
+        await frames();
+        const center = (input: HTMLInputElement) => {
+          const rect = input.getBoundingClientRect();
+          return [rect.x + rect.width / 2, rect.y + rect.height / 2] as const;
+        };
+        await expectPixel(bench, path, ...center(checkbox), [255, 255, 255, 255]);
+        await expectPixel(bench, path, ...center(radios[0]), [255, 0, 0, 255]);
+        radios[0].click();
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [false, false]);
+        await frames();
+        await expectPixel(bench, path, ...center(radios[1]), [255, 255, 255, 255]);
+        radios[0].checked = false;
+        equal(radios.map((radio) => radio.matches(":indeterminate")), [true, true]);
+        await frames();
+        await expectPixel(bench, path, ...center(radios[1]), [255, 0, 0, 255]);
+      } finally {
+        checkbox.remove();
+        radios.forEach((radio) => radio.remove());
+        style.remove();
+      }
+    } }, { name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const input = document.createElement("input");
       input.value = "abc";

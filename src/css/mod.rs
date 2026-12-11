@@ -143,6 +143,8 @@ pub struct Stylesheet {
     pub has_has: bool,
     /// Some rule reads siblings (`select::reads_siblings`), so a change can restyle a node's siblings.
     pub reads_siblings: bool,
+    /// Some rule uses `:indeterminate`, whose radio-group state can change across the tree.
+    pub has_indeterminate: bool,
     /// `@keyframes` by name: (offset in 0..=1, declarations), sorted by offset.
     pub keyframes: HashMap<String, Vec<(f32, DeclarationBlock<'static>)>>,
     /// `@font-face` faces, in source order, without duplicates.
@@ -372,6 +374,7 @@ impl Stylesheet {
         self.has_has |= !has.is_empty() || rewritten_has;
         self.reads_siblings |=
             select::reads_siblings(&selector) || (rewritten_has && select::has_reads_siblings());
+        self.has_indeterminate |= select::uses_indeterminate(&selector);
         self.entries.push(Entry {
             specificity,
             selector,

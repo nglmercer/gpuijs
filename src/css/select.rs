@@ -62,6 +62,20 @@ pub fn reads_siblings(selector: &Selector) -> bool {
     })
 }
 
+/// Whether a selector can match `:indeterminate`; radio groups make one control's state
+/// change able to restyle others anywhere in the same form/tree.
+pub fn uses_indeterminate(selector: &Selector) -> bool {
+    use parcel_selectors::parser::Component;
+    selector.iter_raw_match_order().any(|c| match c {
+        Component::NonTSPseudoClass(PseudoClass::Indeterminate) => true,
+        Component::Is(list)
+        | Component::Where(list)
+        | Component::Any(_, list)
+        | Component::Negation(list) => list.iter().any(uses_indeterminate),
+        _ => false,
+    })
+}
+
 /// The states a selector needs of the element's ancestors or siblings rather than of the element:
 /// `.group:hover .x` and Tailwind's `.x:is(:where(.group):hover *)` have hover; `.x:hover` none.
 pub fn ancestor_states(selector: &Selector) -> States {
@@ -190,6 +204,54 @@ impl<'a> El<'a> {
             }
         }
         false
+    }
+
+    fn input_type(&self) -> &str {
+        self.attr("type").unwrap_or("text").trim()
+    }
+
+    /// The form owner used for radio grouping: a connected `form` attribute's form,
+    /// else the nearest form ancestor.
+    fn form_owner(&self) -> Option<u64> {
+        if let Some(id) = self.attr("form") {
+            if id.is_empty() {
+                return None;
+            }
+            return self.tree.nodes.iter().find_map(|(&candidate, node)| {
+                (node.tag == "form" && node.props.id.as_deref() == Some(id)).then_some(candidate)
+            });
+        }
+        std::iter::successors(self.node().parent, |&parent| self.tree.get(parent).parent)
+            .find(|&parent| self.tree.get(parent).tag == "form")
+    }
+
+    fn indeterminate(&self) -> bool {
+        let node = self.node();
+        if node.tag == "progress" {
+            return node.props.value.is_none();
+        }
+        if node.tag != "input" {
+            return false;
+        }
+        let kind = self.input_type();
+        if kind.eq_ignore_ascii_case("checkbox") {
+            return node.props.attrs.contains_key("indeterminate");
+        }
+        if !kind.eq_ignore_ascii_case("radio") || node.props.attrs.contains_key("checked") {
+            return false;
+        }
+        let Some(name) = self.attr("name").filter(|name| !name.is_empty()) else {
+            return true;
+        };
+        let owner = self.form_owner();
+        !self.tree.nodes.iter().any(|(&id, candidate)| {
+            let el = self.at(id);
+            candidate.tag == "input"
+                && el.input_type().eq_ignore_ascii_case("radio")
+                && el.attr("name") == Some(name)
+                && el.form_owner() == owner
+                && candidate.props.attrs.contains_key("checked")
+        })
     }
 
     fn attr(&self, name: &str) -> Option<&'a str> {
@@ -595,6 +657,7 @@ impl<'a, 'i> Element<'i> for El<'a> {
         match pc {
             PseudoClass::Disabled => self.tree.disabled_state(self.id) == Some(true),
             PseudoClass::Checked => node.tag == "input" && node.props.attrs.contains_key("checked"),
+            PseudoClass::Indeterminate => self.indeterminate(),
             PseudoClass::Enabled => self.tree.disabled_state(self.id) == Some(false),
             PseudoClass::Required => form && node.props.attrs.contains_key("required"),
             PseudoClass::Optional => form && !node.props.attrs.contains_key("required"),

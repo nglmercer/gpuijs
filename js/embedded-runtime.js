@@ -16686,6 +16686,37 @@ function selectionSupported(n) {
 }
 var isRangeInput = (n) => n.tag === "input" && inputTypeOf(n) === "range";
 var isFileInput = (n) => n.tag === "input" && inputTypeOf(n) === "file";
+function treeRoot(node) {
+  while (node.parent)
+    node = node.parent;
+  return node;
+}
+function subtreeOf(root) {
+  return [root, ...(root.kids ?? []).filter((child) => child.tag).flatMap(subtreeOf)];
+}
+function formOwnerOf(node) {
+  const id = node.getAttribute("form");
+  if (id !== null && node.isConnected) {
+    if (!id)
+      return null;
+    const owner = subtreeOf(treeRoot(node)).find((candidate) => candidate.getAttribute("id") === id);
+    return owner?.tag === "form" ? owner : null;
+  }
+  for (let parent = node.parent;parent; parent = parent.parent)
+    if (parent.tag === "form")
+      return parent;
+  return null;
+}
+function radioGroupUnchecked(node) {
+  if (node.tag !== "input" || inputTypeOf(node) !== "radio")
+    return false;
+  const name = node.getAttribute("name");
+  if (!name)
+    return !node.checked;
+  const owner = formOwnerOf(node);
+  const group = subtreeOf(treeRoot(node)).filter((candidate) => candidate.tag === "input" && inputTypeOf(candidate) === "radio" && candidate.getAttribute("name") === name && formOwnerOf(candidate) === owner);
+  return !group.some((candidate) => candidate.checked);
+}
 function rangeSpecOf(n) {
   const num = (k, d) => {
     const raw = n.props?.[k] ?? n.getAttribute?.(k);
@@ -17134,7 +17165,7 @@ function isDraggableNode(n) {
 }
 
 // src/dom/props.ts
-var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
+var ATTRS = { role: "role", type: "type", name: "name", href: "href", title: "title", htmlFor: "for", form: "form", draggable: "draggable", colSpan: "colspan", rowSpan: "rowspan", colspan: "colspan", rowspan: "rowspan", tabIndex: "tabindex", start: "start", min: "min", max: "max", step: "step", accept: "accept", multiple: "multiple", low: "low", high: "high", optimum: "optimum", rows: "rows", cols: "cols", size: "size", required: "required", readOnly: "readonly", readonly: "readonly", width: "width", height: "height", autoPlay: "autoplay", autoplay: "autoplay", loop: "loop", muted: "muted", controls: "controls" };
 var ATTR_PROPS = { class: "className", for: "htmlFor", colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly" };
 var PROP_ALIASES = { colspan: "colSpan", rowspan: "rowSpan", tabindex: "tabIndex", autoplay: "autoPlay", readonly: "readOnly", for: "htmlFor" };
 var PROP_SPELLINGS = {};
@@ -21780,6 +21811,8 @@ function wireProps(inst, loadImage) {
     attrs.contenteditable = String(editable);
   if (inst.tag === "input" && inst.checked)
     attrs.checked = "";
+  if (inst.tag === "input" && inst.indeterminate)
+    attrs.indeterminate = "";
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
     inst._image = inst._size = undefined;
@@ -22621,7 +22654,7 @@ var unescape = (s) => s?.replace(decodeEscape, (escape) => {
   return code === 0 || code > 1114111 || code >= 55296 && code <= 57343 ? "\uFFFD" : String.fromCodePoint(code);
 });
 var IDENT = String.raw`(?:[\w\u0080-\uffff-]|${ESCAPE})+`;
-var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus)\b`, "iy");
+var COMPOUND = new RegExp(String.raw`^(\*|[a-zA-Z][\w-]*)|#(${IDENT})|\.(${IDENT})|\[\s*(${IDENT})\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s]*)))?\s*\]|:not\(((?:[^()]|\([^()]*\))*)\)|:(first|last|only)-child\b|:(scope|disabled|enabled|focus-visible|focus-within|focus|indeterminate)\b`, "iy");
 function parseCompound(text) {
   const tests = [];
   const re = new RegExp(COMPOUND);
@@ -22667,6 +22700,9 @@ function parseCompound(text) {
           break;
         case "focus-within":
           tests.push((n) => n.hasFocusWithin?.() === true);
+          break;
+        case "indeterminate":
+          tests.push((n) => n.matchesIndeterminate?.() === true);
           break;
       }
     }
@@ -22949,9 +22985,38 @@ var HostNode = {
   },
   set checked(v) {
     this._checked = Boolean(v);
+    this.dom.touch(this);
+  },
+  get indeterminate() {
+    return this.tag === "input" && Boolean(this._indeterminate);
+  },
+  set indeterminate(v) {
+    if (this.tag !== "input")
+      return;
+    this._indeterminate = Boolean(v);
+    this.dom.touch(this);
+  },
+  matchesIndeterminate() {
+    if (this.tag === "progress")
+      return this.getAttribute("value") === null;
+    if (this.tag !== "input")
+      return false;
+    const type = inputTypeOf(this);
+    if (type === "checkbox")
+      return Boolean(this._indeterminate);
+    if (type === "radio")
+      return radioGroupUnchecked(this);
+    return false;
   },
   get value() {
     const field = this.tag === "input" || this.tag === "textarea" || this.tag === "select";
+    if (this.tag === "progress") {
+      const maxRaw = Number(this.getAttribute("max") ?? 1);
+      const max = Number.isFinite(maxRaw) && maxRaw > 0 ? maxRaw : 1;
+      const raw = this.getAttribute("value");
+      const num = Number(raw);
+      return raw === null || !Number.isFinite(num) ? 0 : Math.min(Math.max(num, 0), max);
+    }
     if (this.tag === "option") {
       return this.getAttribute("value") ?? (this.textContent ?? "").trim().replace(/[\t\n\f\r ]+/g, " ");
     }
@@ -23001,6 +23066,13 @@ var HostNode = {
     return field || this.tag === "button" ? "" : undefined;
   },
   set value(v) {
+    if (this.tag === "progress") {
+      const num = Number(v);
+      if (!Number.isFinite(num))
+        throw new TypeError("Failed to set the 'value' property on 'HTMLProgressElement': The provided double value is non-finite.");
+      this.setAttribute("value", String(Math.max(0, num)));
+      return;
+    }
     if (this.tag === "option") {
       this.setAttribute("value", v);
       return;
@@ -24624,10 +24696,16 @@ function createRendererDefaults({
       emitProps(n);
     }
     const before = input.checked;
+    const checkbox = inputTypeOf(input) === "checkbox";
+    const beforeIndeterminate = checkbox && Boolean(input._indeterminate);
+    if (beforeIndeterminate)
+      input.indeterminate = false;
     input.checked = !before;
     return {
       input,
       undo() {
+        if (beforeIndeterminate)
+          input.indeterminate = true;
         input.checked = before;
         for (const n of peers) {
           n.checked = true;

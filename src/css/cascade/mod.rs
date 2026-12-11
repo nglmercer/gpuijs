@@ -488,6 +488,21 @@ pub fn restyle_in_place(
             nodes.extend(ancestors(id));
         }
     }
+    // `:indeterminate` on radios is a group state, not a sibling or ancestor state: checking one
+    // member can restyle another member anywhere in the same form/tree.
+    if sheet.has_indeterminate
+        && changes.props.iter().filter(alive).any(|&id| {
+            let node = tree.get(id);
+            node.tag == "input"
+                && node.props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("radio"))
+        })
+    {
+        nodes.extend(tree.nodes.iter().filter_map(|(&id, node)| {
+            (node.tag == "input"
+                && node.props.attrs.get("type").is_some_and(|t| t.trim().eq_ignore_ascii_case("radio")))
+            .then_some(id)
+        }));
+    }
     nodes.extend(reparented());
     if sheet.has_has {
         // A changed node's own ancestors start at its parent.

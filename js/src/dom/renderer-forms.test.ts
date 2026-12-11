@@ -573,6 +573,58 @@ test("validation edge cases: detached controls, nameless radios, optgroups, unma
   expect(events).toEqual(["submit"]);
 });
 
+test("indeterminate state follows browser checkbox, radio and progress rules", async () => {
+  let checkbox!: HostElement, radioA!: HostElement, radioB!: HostElement, progress!: HostElement, text!: HostElement;
+  const { r, sent } = setup(
+    h(
+      "form",
+      null,
+      h("input", { ref: (n) => (checkbox = n), type: "checkbox" }),
+      h("input", { ref: (n) => (radioA = n), type: "radio", name: "indeterminate-unit" }),
+      h("input", { ref: (n) => (radioB = n), type: "radio", name: "indeterminate-unit" }),
+      h("input", { ref: (n) => (text = n), type: "text" }),
+      h("progress", { ref: (n) => (progress = n) }),
+    ),
+  );
+  await tick();
+
+  checkbox.indeterminate = true;
+  await tick();
+  expect(checkbox.indeterminate).toBe(true);
+  expect(checkbox.getAttribute("indeterminate")).toBe(null);
+  expect(checkbox.matches(":indeterminate")).toBe(true);
+  expect(lastSetProps(opsOf(sent), checkbox.hid)?.attrs?.indeterminate).toBe("");
+  r.dispatch({ t: "event", type: "click", id: checkbox.hid });
+  await tick();
+  expect([checkbox.indeterminate, checkbox.checked, checkbox.matches(":indeterminate")]).toEqual([false, true, false]);
+
+  // A canceled click restores both the checked flip and the indeterminate state it cleared.
+  checkbox.checked = false;
+  checkbox.indeterminate = true;
+  checkbox.addEventListener("click", (event) => event.preventDefault(), { once: true });
+  r.dispatch({ t: "event", type: "click", id: checkbox.hid });
+  await tick();
+  expect([checkbox.indeterminate, checkbox.checked, checkbox.matches(":indeterminate")]).toEqual([true, false, true]);
+
+  expect([radioA.matches(":indeterminate"), radioB.matches(":indeterminate")]).toEqual([true, true]);
+  radioA.checked = true;
+  expect([radioA.matches(":indeterminate"), radioB.matches(":indeterminate")]).toEqual([false, false]);
+  radioA.checked = false;
+  expect([radioA.matches(":indeterminate"), radioB.matches(":indeterminate")]).toEqual([true, true]);
+  // The property exists on every input but only checkbox uses it for `:indeterminate`.
+  radioA.checked = true;
+  radioA.indeterminate = true;
+  text.indeterminate = true;
+  expect([radioA.indeterminate, radioA.matches(":indeterminate"), text.indeterminate, text.matches(":indeterminate")]).toEqual([true, false, true, false]);
+  radioA.checked = false;
+
+  expect([progress.value, progress.matches(":indeterminate")]).toEqual([0, true]);
+  progress.value = 0.5;
+  expect([progress.getAttribute("value"), progress.value, progress.matches(":indeterminate")]).toEqual(["0.5", 0.5, false]);
+  progress.removeAttribute("value");
+  expect([progress.value, progress.matches(":indeterminate")]).toEqual([0, true]);
+});
+
 test("submit buttons without handlers still ask the host for clicks", async () => {
   const { sent } = setup(
     h("div", null, h("button", { type: "submit", form: "f" }), h("button", null), h("button", { type: "button" })),

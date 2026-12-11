@@ -701,6 +701,42 @@ fn checked_inputs_style_their_siblings() {
 }
 
 #[test]
+fn indeterminate_controls_match_their_group_or_value_state() {
+    let css = "input:indeterminate, progress:indeterminate { opacity: .5 }";
+    let sheet = Stylesheet::parse(css).unwrap();
+    assert!(sheet.has_indeterminate);
+    let mut tree = Tree::default();
+    let attrs = |entries: &[(&str, &str)]| entries.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let input = |entries: &[(&str, &str)]| Props { attrs: attrs(entries), ..Default::default() };
+    tree.apply(Op::El(2, "form".into(), Props::default()));
+    tree.apply(Op::Append(BODY, 2));
+    tree.apply(Op::El(3, "input".into(), input(&[("type", "checkbox"), ("indeterminate", "")])));
+    tree.apply(Op::Append(2, 3));
+    tree.apply(Op::El(4, "input".into(), input(&[("type", "radio"), ("name", "unit-group")])));
+    tree.apply(Op::Append(2, 4));
+    tree.apply(Op::El(5, "input".into(), input(&[("type", "radio"), ("name", "unit-group")])));
+    tree.apply(Op::Append(2, 5));
+    tree.apply(Op::El(6, "input".into(), input(&[("type", "radio"), ("name", "checked-group"), ("checked", "")])));
+    tree.apply(Op::Append(2, 6));
+    tree.apply(Op::El(7, "input".into(), input(&[("type", "radio"), ("name", "checked-group")])));
+    tree.apply(Op::Append(2, 7));
+    tree.apply(Op::El(8, "progress".into(), Props::default()));
+    tree.apply(Op::Append(2, 8));
+    tree.apply(Op::El(9, "progress".into(), Props { value: Some("0.5".into()), ..Default::default() }));
+    tree.apply(Op::Append(2, 9));
+
+    let out = compute(&tree, &sheet, &WIDE, &|_| Some(0.5));
+    let opacity = |id: u64| out[&id].base.opacity;
+    assert_eq!(opacity(3), Some(0.5), "checkbox property state serialized by JS");
+    assert_eq!(opacity(4), Some(0.5), "unchecked radio group");
+    assert_eq!(opacity(5), Some(0.5), "unchecked radio group peer");
+    assert_eq!(opacity(6), None, "a checked radio is not indeterminate");
+    assert_eq!(opacity(7), None, "a radio group with a checked member is not indeterminate");
+    assert_eq!(opacity(8), Some(0.5), "progress without a value attribute");
+    assert_eq!(opacity(9), None, "progress with a value");
+}
+
+#[test]
 fn pointer_events_none_inherits_and_auto_restores() {
     let s = styles(".o { pointer-events: none }", "o", "", None, WIDE);
     assert!(s[&2].no_pointer && s[&3].no_pointer, "inherited from the parent");

@@ -158,10 +158,14 @@ export function createRendererDefaults({
       emitProps(n);
     }
     const before = input.checked;
+    const checkbox = inputTypeOf(input) === "checkbox";
+    const beforeIndeterminate = checkbox && Boolean(input._indeterminate);
+    if (beforeIndeterminate) input.indeterminate = false;
     input.checked = !before;
     return {
       input,
       undo() {
+        if (beforeIndeterminate) input.indeterminate = true;
         input.checked = before;
         for (const n of peers) {
           n.checked = true;
