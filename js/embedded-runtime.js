@@ -21867,8 +21867,7 @@ function wireProps(inst, loadImage) {
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
     inst._image = inst._size = undefined;
-    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-    if (props.src != null && heard)
+    if (props.src != null)
       loadImage(inst).catch(noop);
   }
   if (props.src != null) {

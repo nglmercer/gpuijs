@@ -140,12 +140,12 @@ export function wireProps<Node extends WireNode>(inst: Node, loadImage: (node: N
   // They are internal state, not reflected content attributes.
   if (inst.tag === "input" && inst.checked) attrs.checked = "";
   if (inst.tag === "input" && inst.indeterminate) attrs.indeterminate = "";
-  // An <img> with a new source loads it for its listeners (`new Image()` preloaders, Three's ImageLoader).
+  // An <img> with a new source loads it whether or not anyone listens: `complete` and the events
+  // follow the load, as in a browser (`new Image()` preloaders, Three's ImageLoader).
   if (inst.tag === "img" && inst.wiredSrc !== props.src) {
     inst.wiredSrc = props.src;
     inst._image = inst._size = undefined;
-    const heard = inst.listeners?.load?.length || inst.listeners?.error?.length || props.onLoad || props.onError;
-    if (props.src != null && heard) loadImage(inst).catch(noop);
+    if (props.src != null) loadImage(inst).catch(noop);
   }
   if (props.src != null) {
     out.src = assetPath(String(props.src));

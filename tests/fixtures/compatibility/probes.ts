@@ -1382,6 +1382,8 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       image.style.cssText = "position:fixed;left:26px;top:84px;width:20px;height:auto;z-index:30";
       document.body.append(image);
       try {
+        for (let i = 0; i < 10 && !image.complete; i++) await untilFrame(signal);
+        equal(image.complete, true);
         equal([image.naturalWidth, image.naturalHeight], [1, 2]);
         await untilFrame(signal);
         await untilFrame(signal);

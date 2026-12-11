@@ -122,6 +122,23 @@ function jpegWithOrientation(jpeg: Buffer, orientation: number) {
   return Buffer.concat([jpeg.subarray(0, 2), segment, payload, jpeg.subarray(2)]);
 }
 
+test("an <img> without load listeners still completes its load", async () => {
+  const canvas = skia().createCanvas(3, 2);
+  const dir = mkdtempSync(join(tmpdir(), "gpuijs-img-complete-"));
+  const file = join(dir, "a.png");
+  writeFileSync(file, canvas.toBuffer("image/png"));
+  try {
+    let img!: HostElement;
+    setup(h("img", { src: file, ref: (n) => (img = n) }));
+    await tick();
+    const sized = img as unknown as { complete: boolean; naturalWidth: number; naturalHeight: number };
+    expect([sized.complete, sized.naturalWidth, sized.naturalHeight]).toEqual([true, 3, 2]);
+    expect(img._image).toBeUndefined();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("an <img> learns its size from the file's header, and decodes pixels only when drawn", async () => {
   const { imageSize } = await import("./elements.ts");
   const canvas = skia().createCanvas(3, 2);
