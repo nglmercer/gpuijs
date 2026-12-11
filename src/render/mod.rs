@@ -204,6 +204,8 @@ pub struct Root {
     range_geometry: range_geometry::RangeGeometry,
     /// The selection JS last sent, which the editable paragraphs draw.
     edit: editing::Selection,
+    /// The x consecutive vertical caret moves aim at; horizontal movement, typing and presses reset it.
+    line_goal_x: Cell<Option<Pixels>>,
     /// gpui's focus while an editing host has it, so typed and composed text comes to `Root`.
     edit_focus: FocusHandle,
     /// The IME's text being composed, as a UTF-16 range in the caret's text node.
@@ -603,6 +605,7 @@ impl Root {
             editables: RefCell::default(),
             range_geometry: range_geometry::RangeGeometry::default(),
             edit: editing::Selection::default(),
+            line_goal_x: Cell::new(None),
             edit_focus: cx.focus_handle(),
             marked: None,
             visible: true,

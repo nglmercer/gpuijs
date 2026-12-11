@@ -236,6 +236,34 @@ test("copy and paste in editable content go through the host's clipboard", async
   expect(html()).not.toContain("hello");
 });
 
+test("paste uses copied HTML markup when its plain text is still on the clipboard", async () => {
+  const writes: unknown[] = [];
+  attachHost({
+    send: (msg) => {
+      if (msg.t !== "clipboard" || !("op" in msg)) return;
+      if (msg.op === "write") {
+        writes.push(msg.text);
+        hostEvent({ type: "clipboard", req: msg.req });
+      } else if (msg.op === "read") {
+        hostEvent({ type: "clipboard", req: msg.req, text: String(writes.at(-1) ?? "") });
+      }
+    },
+  });
+  const { key, event, html, root, text, selection } = await editor("hello");
+  const paragraph = root.firstChild as HostElement;
+  paragraph.innerHTML = "a<b>bold</b>tail";
+  event("caret", { node: text(0).hid, offset: 0 });
+  selection.setBaseAndExtent(paragraph, 1, paragraph, 2);
+  key("c", { ctrlKey: true });
+  await tick();
+  expect(writes).toEqual(["bold"]);
+  selection.collapse(paragraph, paragraph.childNodes.length);
+  key("v", { ctrlKey: true });
+  await tick();
+  await tick();
+  expect(html()).toBe("<p>a<b>bold</b>tail<b>bold</b></p>");
+});
+
 test("typing over a select-all keeps the first block's wrapper", async () => {
   const { key, event, html, text } = await editor("hello");
   event("caret", { node: text(0).hid, offset: 0 });

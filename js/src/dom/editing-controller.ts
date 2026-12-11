@@ -267,11 +267,23 @@ export function createEditing(dom: EditingPrimitives, notifySelection: () => voi
       writeClipboard(data);
     }
   }
+  function insertHtml(html: string) {
+    const r = selection.live;
+    if (!r) return false;
+    const fragment = r.createContextualFragment(html);
+    if (!fragment || !kidsOf(fragment).length) return false;
+    r.insertNode(fragment);
+    // `insertNode` leaves the inserted markup selected; paste leaves the caret after it.
+    selection.collapseToEnd();
+    return true;
+  }
   async function paste(host: EditingNode) {
     const data = await readClipboard();
     if (closed || editingHost(dom.focused()) !== host || !clipboardEvent(host, "paste", data)) return;
-    // shortcut: pastes as text, line by line; parse `text/html` when pasted markup must keep its formatting.
     edit(host, "insertFromPaste", { dataTransfer: data }, () => {
+      deleteSelection(host);
+      const html = plainOnly(host) ? "" : data.getData("text/html");
+      if (html && insertHtml(html)) return;
       const lines = data.getData("text/plain").replace(/\r\n?/g, "\n").split("\n");
       lines.forEach((line, i) => {
         if (i) insertParagraph(host);

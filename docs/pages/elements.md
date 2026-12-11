@@ -93,7 +93,7 @@ Modal dialogs stack in document order, not in the order they were opened. Tab mo
 
 An element with `contentEditable` (or `contenteditable="true"`/`"plaintext-only"`) is edited as in a browser, so rich text editors work: Lexical, TipTap/ProseMirror, and a plain editable `div`. A press places the caret and focuses the element. A drag or Shift+press selects; a double press selects a word and a triple press the block.
 
-Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a new block; Shift+Enter a `<br>`), the arrow keys, Home/End, ⌘A, and copy, cut and paste each fire a `beforeinput` with the browser's `inputType`. If no listener cancels it, the edit is made, then `input` fires (React's `onInput`). ⌘Z, ⌘B, ⌘I and ⌘U only fire `beforeinput` (`historyUndo`, `formatBold`...), as editors handle those themselves. Input methods (Japanese, Chinese, accents) fire composition events.
+Typing, Backspace, Delete (with Option for a word, ⌘ for the line), Enter (a new block; Shift+Enter a `<br>`), the arrow keys, Home/End, ⌘A, and copy, cut and paste each fire a `beforeinput` with the browser's `inputType`. Up and Down keep the caret's original horizontal goal across short lines until another movement or edit resets it. If no listener cancels it, the edit is made, then `input` fires (React's `onInput`). ⌘Z, ⌘B, ⌘I and ⌘U only fire `beforeinput` (`historyUndo`, `formatBold`...), as editors handle those themselves. Input methods (Japanese, Chinese, accents) fire composition events.
 
 The DOM's `Selection`, `Range`, `selectionchange` and `MutationObserver` are real, and work for nodes a library made as well as React's. The window draws the caret and the selected text, in the colors `::selection` sets.
 

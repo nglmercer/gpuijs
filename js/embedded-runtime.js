@@ -19179,11 +19179,26 @@ function createEditing(dom, notifySelection, offscreen = false) {
       writeClipboard(data);
     }
   }
+  function insertHtml(html) {
+    const r = selection.live;
+    if (!r)
+      return false;
+    const fragment = r.createContextualFragment(html);
+    if (!kidsOf(fragment).length)
+      return false;
+    r.insertNode(fragment);
+    selection.collapseToEnd();
+    return true;
+  }
   async function paste(host) {
     const data = await readClipboard();
     if (closed || editingHost(dom.focused()) !== host || !clipboardEvent(host, "paste", data))
       return;
     edit(host, "insertFromPaste", { dataTransfer: data }, () => {
+      deleteSelection(host);
+      const html = plainOnly(host) ? "" : data.getData("text/html");
+      if (html && insertHtml(html))
+        return;
       const lines = data.getData("text/plain").replace(/\r\n?/g, `
 `).split(`
 `);

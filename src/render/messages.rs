@@ -76,6 +76,9 @@ impl Root {
                 if selection.caret.map(|c| c.0) != self.edit.caret.map(|c| c.0) {
                     self.marked = None;
                 }
+                if selection.host != self.edit.host || selection.caret.is_none() {
+                    self.line_goal_x.set(None);
+                }
                 self.edit = selection;
                 return;
             }

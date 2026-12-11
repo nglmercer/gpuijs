@@ -104,6 +104,7 @@ impl Root {
             let root = root.read(cx);
             // Editable content with no placed text yet (an empty editor) hits no paragraph;
             // the press still focuses it, the caret at the host's very start.
+            root.line_goal_x.set(None);
             let (node, offset) = root.caret_at(id, layout_point(window, e.position)).unwrap_or((id, 0));
             let init = json!({ "node": node, "offset": offset, "extend": e.modifiers.shift, "detail": e.click_count });
             root.bridge.event(id, "caret", init);
@@ -117,6 +118,7 @@ impl Root {
             if e.pressed_button != Some(MouseButton::Left) || root.edit.host != Some(id) || cx.active_external_paths().is_some() {
                 return;
             }
+            root.line_goal_x.set(None);
             let point = root.caret_at(id, layout_point(window, e.position));
             if let Some((node, offset)) = point
                 && last.replace(point) != point
@@ -188,6 +190,14 @@ impl Root {
             ("End", _) | ("ArrowRight", true) => editing::LineMove::End,
             _ => return None,
         };
-        editing::line_target(&self.editables.borrow(), host, caret, mv)
+        let vertical = matches!(mv, editing::LineMove::Up | editing::LineMove::Down);
+        if !vertical {
+            self.line_goal_x.set(None);
+        }
+        let (target, x) = editing::line_target(&self.editables.borrow(), host, caret, mv, if vertical { self.line_goal_x.get() } else { None })?;
+        if vertical {
+            self.line_goal_x.set(Some(x));
+        }
+        Some(target)
     }
 }

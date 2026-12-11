@@ -213,21 +213,22 @@ pub enum LineMove {
 }
 
 /// Where the caret goes a line up or down (keeping its x), or to its line's start or end.
-// shortcut: up and down keep the x the caret has now, not the one it started from; remember the
-// first x across moves if caret travel through short lines matters.
-pub fn line_target(paras: &[Para], host: u64, caret: (u64, usize), mv: LineMove) -> Option<(u64, usize)> {
+/// The returned x is the horizontal position vertical travel keeps: the caret's own x on the
+/// first move, then that same goal across short lines until another edit or movement resets it.
+pub fn line_target(paras: &[Para], host: u64, caret: (u64, usize), mv: LineMove, goal_x: Option<Pixels>) -> Option<((u64, usize), Pixels)> {
     let (para, byte) = find(paras, caret)?;
     let layout = &para.layout;
     let at = layout.position_for_index(byte.min(layout.len()))?;
+    let x = goal_x.unwrap_or(at.x);
     let (line, bounds) = (layout.line_height(), layout.bounds());
     let mid = at.y + line / 2.;
-    let index = match mv {
-        LineMove::Start => index_at(layout, point(bounds.left() - px(1.), mid)),
-        LineMove::End => index_at(layout, point(bounds.right() + px(1.), mid)),
+    let target = match mv {
+        LineMove::Start => point_at(&para.segments, index_at(layout, point(bounds.left() - px(1.), mid))),
+        LineMove::End => point_at(&para.segments, index_at(layout, point(bounds.right() + px(1.), mid))),
         LineMove::Up | LineMove::Down => {
             let y = if mv == LineMove::Up { mid - line } else { mid + line };
             if y > bounds.top() && y < bounds.bottom() {
-                index_at(layout, point(at.x, y))
+                point_at(&para.segments, index_at(layout, point(x, y)))
             } else {
                 // Off this paragraph: the nearest one of the host's that way, at its closest line.
                 let up = mv == LineMove::Up;
@@ -240,18 +241,18 @@ pub fn line_target(paras: &[Para], host: u64, caret: (u64, usize), mv: LineMove)
                         let gap = |b: &Bounds<Pixels>| if up { bounds.top() - b.bottom() } else { b.top() - bounds.bottom() };
                         f32::from(gap(a)).total_cmp(&f32::from(gap(b)))
                     });
-                return match next {
+                match next {
                     Some((p, b)) => {
                         let y = if up { b.bottom() - line / 2. } else { b.top() + line / 2. };
-                        point_at(&p.segments, index_at(&p.layout, point(at.x, y)))
+                        point_at(&p.segments, index_at(&p.layout, point(x, y)))
                     }
                     // Past the first or last line: its start or end, as browsers go.
                     None => point_at(&para.segments, if up { 0 } else { layout.len() }),
-                };
+                }
             }
         }
     };
-    point_at(&para.segments, index)
+    Some((target?, x))
 }
 
 #[cfg(test)]

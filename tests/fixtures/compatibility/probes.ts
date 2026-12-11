@@ -2251,6 +2251,41 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         radios.forEach((radio) => radio.remove());
         style.remove();
       }
+    } }, { name: "Editing · Native vertical caret movement keeps its horizontal goal", timeoutMs: 5000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const host = document.createElement("div");
+      host.contentEditable = "true";
+      host.style.cssText = "position:fixed;left:24px;top:300px;width:240px;font:16px monospace;line-height:20px;z-index:30;background:white";
+      document.body.append(host);
+      const texts = ["abcdefghijklmnopqrst", "abc", "abcdefghijklmnopqrst"].map((line) => {
+        const row = document.createElement("div");
+        const text = document.createTextNode(line);
+        row.append(text);
+        host.append(row);
+        return text;
+      });
+      const key = async (text: string) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "key", text } }, 700);
+        equal(reply.injected, true);
+      };
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      try {
+        host.focus();
+        const selection = window.getSelection();
+        selection.collapse(texts[0], 16);
+        await frames();
+        await key("down");
+        await frames();
+        equal([selection.focusNode === texts[1], selection.focusOffset], [true, 3], "the short line clamps the caret");
+        await key("down");
+        await frames();
+        equal([selection.focusNode === texts[2], selection.focusOffset], [true, 16], "the next long line returns to the first x");
+      } finally {
+        host.remove();
+      }
     } }, { name: "Forms · Native readonly inputs focus and select but reject edits", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
       const input = document.createElement("input");
