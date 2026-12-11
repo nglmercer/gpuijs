@@ -155,7 +155,9 @@ function findHost(profile) {
     try {
       host = path.join(path.dirname(Bun.resolveSync(`${name}/package.json`, here)), "gpuijs");
     } catch {
-      console.error(`gpuijs: ${name} isn't installed; gpuijs runs on macOS (arm64, x64) only`);
+      console.error(process.platform === "linux"
+        ? "gpuijs: no prebuilt Linux host. Use scripts/install-from-git.ts, build the checkout with `cargo build`, or set GPUIJS_HOST."
+        : `gpuijs: host package ${name} isn't installed`);
       process.exit(1);
     }
   }

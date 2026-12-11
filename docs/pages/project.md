@@ -73,7 +73,7 @@ The `@gpuijs/core` package brings Tailwind v4 (`tailwindcss` and `@tailwindcss/c
 
 ### Inside or outside the repository
 
-An app anywhere depends on `@gpuijs/core` from npm, and npm installs the prebuilt host beside it.
+On macOS, an app can depend on `@gpuijs/core` from npm and receive a prebuilt host. On Linux, use the [pinned Git installer](cli.html#install-from-a-pinned-git-revision) or build the host from a checkout.
 
 To run against a gpuijs checkout instead, put the app inside `examples/` with `"@gpuijs/core": "workspace:*"`: the Bun workspace links `@gpuijs/core` for you, and the CLI finds the debug host at `target/debug/gpuijs`. An app elsewhere can depend on the checkout by path (`"@gpuijs/core": "link:gpuijs"` after `bun link` in `js/`, or `"file:../gpuijs/js"`). The CLI looks for the host relative to its own file, at `<checkout>/target/debug/gpuijs`. To use a host built somewhere else, set `GPUIJS_HOST`:
 
