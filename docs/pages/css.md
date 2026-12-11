@@ -137,7 +137,7 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 | --- | --- |
 | `background-color` | Yes |
 | `background-image` | `url()` of a local, `file:`, `data:` or downloaded remote image, `linear-gradient()` (any angle or corner direction; up to sixteen stops, more resampled to sixteen keeping the first, the last and hard stops), `radial-gradient()`, `conic-gradient()`, and repeating gradients. Interpolation hints between stops are approximated with extra stops. Radial gradients draw from the center at `farthest-corner` size; other positions or sizes draw at the center |
-| `background-size` | `cover`, `contain`, `100% 100%`, `auto` |
+| `background-size` | Explicit lengths and percentages for gradient layers; `cover`, `contain`, `100% 100%`, `auto` for `url()` images |
 | `background-position` | Keywords, lengths, percentages |
 | `box-shadow` | Multiple shadows, `inset` shadows, spread, blur. Animatable. |
 | `text-indent` | Yes: px/em/rem indents the block's first formatted line (negative outdents, so hanging indents work with padding). Percentages (of the containing block) and the `each-line`/`hanging` keywords aren't supported |
@@ -147,6 +147,8 @@ Others, like `value`, `placeholder`, `alt` and `dir`, aren't available to attrib
 Radial gradients at other positions or sizes draw at the center, at farthest-corner size. `background-origin` applies; `background-attachment` is accepted and ignored.
 
 `background-clip: text` clips a linear gradient to the text: each glyph takes the color where it projects onto the gradient line, exactly as a browser's for horizontal and diagonal gradients. Shortcut: the tint is uniform within one glyph, so a vertical gradient on a single line of text draws in one color per line (variation across lines is exact); backgrounds that aren't linear gradients (radial, conic, images) draw the text in the background's middle color.
+
+Repeated gradient layers keep their tile grid anchored to `background-position` and draw only tiles that intersect the current window and ancestor clip. This lets a large scrolling canvas use a small dot pattern without painting the hidden area. If more than 8,192 tiles of one gradient layer are visible at once, GPUiJS skips that layer and leaves its background color and other layers intact. Use larger tiles or a smaller clipped area for very dense patterns.
 
 `background-repeat` tiles url() images at their natural size on each repeated axis (`repeat`, `repeat-x`, `repeat-y`, `no-repeat`), the grid anchored at `background-position` like a browser's. Shortcuts: tiling ignores `background-size` (tiles stay natural-size) and `space`/`round` behave as plain `repeat`; tiles clip square even inside a rounded box.
 

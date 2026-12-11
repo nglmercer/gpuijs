@@ -15,25 +15,31 @@ function opts(node: HTMLElement, x: number) {
   return node;
 }
 
+type PixelSample = readonly [x: number, y: number, color: Color];
+
 async function visiblePixels(bench: BenchCommands, path: string, points: ReadonlyArray<readonly [HTMLElement, Color]>, signal: AbortSignal) {
-  const scale = devicePixelRatio;
-  const samples = points.map(([el, color]) => {
+  const samples = points.map(([el, color]): PixelSample => {
     const { x, y, width, height } = el.getBoundingClientRect();
     if (width <= 0 || height <= 0) throw new Error("Surface fixture has no visible bounds");
-    return { x: Math.floor((x + width / 2) * scale), y: Math.floor((y + height / 2) * scale), color };
+    return [x + width / 2, y + height / 2, color];
   });
+  await checkPixels(bench, path, samples, signal);
+}
+
+async function checkPixels(bench: BenchCommands, path: string, samples: readonly PixelSample[], signal: AbortSignal) {
+  const scale = devicePixelRatio;
   let last: unknown;
   for (let i = 0; i < 20; i++) {
     await untilFrame(signal);
     const reply = await bench.cmd({ cmd: "screenshot", path }, 2000);
     if (!reply.screenshot) throw new Error(String(reply.error ?? "Native frame capture is unavailable"));
     const png = decodePng(new Uint8Array(await Bun.file(path).arrayBuffer()));
-    const actual = samples.map(({ x, y }) => {
-      const offset = (y * png.width + x) * 4;
+    const actual = samples.map(([x, y]) => {
+      const offset = (Math.floor(y * scale) * png.width + Math.floor(x * scale)) * 4;
       return Array.from(png.data.subarray(offset, offset + 4));
     });
     try {
-      equal(actual, samples.map(({ color }) => [...color]));
+      equal(actual, samples.map(([, , color]) => [...color]));
       return;
     } catch (e) { last = e; }
   }
@@ -70,6 +76,46 @@ export function renderSurfaceProbes(runtime: Runtime, bench: BenchCommands, png:
         canvas.width = 0;
         await visiblePixels(bench, png, [[canvas, background]], signal);
       } finally { canvas.remove(); }
+    } },
+    { name: "Surfaces · Large gradient backgrounds keep their tile phase as a clipped canvas scrolls", timeoutMs: 6500, async run(signal) {
+      const panel = document.createElement("div");
+      const viewport = document.createElement("div");
+      const grid = document.createElement("div");
+      panel.style.cssText = "position:fixed;left:24px;top:24px;width:210px;height:160px;background:#eff3f8;z-index:999";
+      viewport.style.cssText = "position:absolute;left:0;top:0;width:180px;height:120px;overflow:scroll";
+      grid.style.cssText = "width:1000px;height:1000px;background-color:white;"
+        + "background-image:radial-gradient(circle at 6px 6px, black 0 2px, transparent 2px);"
+        + "background-size:12px 12px;background-position:2px 3px;background-repeat:repeat";
+      viewport.append(grid);
+      panel.append(viewport);
+      document.body.append(panel);
+      try {
+        const { x, y } = viewport.getBoundingClientRect();
+        const black = [0, 0, 0, 255] as const;
+        const white = [255, 255, 255, 255] as const;
+        const outside = [x + 188, y + 8, background] as const;
+        await checkPixels(bench, png, [[x + 8, y + 9, black], [x + 14, y + 9, white], outside], signal);
+        viewport.scrollTo({ left: 5, top: 4 });
+        equal([viewport.scrollLeft, viewport.scrollTop], [5, 4]);
+        await checkPixels(bench, png, [[x + 3, y + 5, black], [x + 8, y + 9, white], outside], signal);
+      } finally { panel.remove(); }
+    } },
+    { name: "Surfaces · A fully visible gradient grid paints within its tile budget", timeoutMs: 6500, async run(signal) {
+      const grid = document.createElement("div");
+      grid.style.cssText = "position:fixed;left:24px;top:24px;width:720px;height:620px;z-index:999;background-color:white;"
+        + "background-image:radial-gradient(circle at 4px 4px, black 0 2px, transparent 2px);"
+        + "background-size:8px 8px;background-repeat:repeat";
+      document.body.append(grid);
+      try {
+        const { x, y } = grid.getBoundingClientRect();
+        const black = [0, 0, 0, 255] as const;
+        const white = [255, 255, 255, 255] as const;
+        // 7,020 visible tiles. Sample both ends to catch partial painting or offscreen culling.
+        await checkPixels(bench, png, [[x + 4, y + 4, black], [x + 8, y + 4, white], [x + 716, y + 612, black]], signal);
+        grid.style.backgroundSize = "5px 5px";
+        // Going over the budget skips the gradient layer, but leaves its background color.
+        await checkPixels(bench, png, [[x + 4, y + 4, white], [x + 716, y + 612, white]], signal);
+      } finally { grid.remove(); }
     } },
     { name: "Surfaces · iframe opt-in paints, and a native click unregisters and clears it", timeoutMs: 6500, async run(signal) {
       const source = "<p>trusted local fixture</p>";
