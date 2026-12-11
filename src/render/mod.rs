@@ -371,6 +371,12 @@ impl Root {
     ) -> Self {
         let opened = Instant::now();
         let window = native_window.window_handle();
+        let root = cx.weak_entity();
+        native_window.on_before_discrete_input(move |window, cx| {
+            if window.needs_draw() || root.upgrade().is_some_and(|root| root.read(cx).dirty) {
+                window.draw_settled(cx).clear();
+            }
+        });
         let shell = bridge.clone();
         cx.spawn(async move |this, cx| {
             let mut queued = None;
@@ -451,6 +457,13 @@ impl Root {
                     Some(Msg::Sync { .. } | Msg::Inspect { request: Inspection::Style { .. } })
                 ) {
                     let _ = this.update(cx, |_, cx| cx.notify());
+                    if queued.is_none() && !shell.unsettled() {
+                        let _ = cx.update_window(window, |_, window, cx| {
+                            if window.is_window_visible() {
+                                window.draw_and_present_now(cx);
+                            }
+                        });
+                    }
                 }
             }
             // A closed window's channel ends here; the dispatcher in main.rs watches JS itself.
