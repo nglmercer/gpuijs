@@ -477,9 +477,9 @@ impl Root {
         });
         bridge.send(text_metrics(cx));
         let keys = bridge.clone();
-        // Every keystroke in the window, focused or not, as `document` sees keydown in a browser
-        // (Escape to dismiss, shortcuts). Inputs that stop a key keep it to themselves. The observer
-        // itself is app-global, so each root reports only the keystrokes its own window received.
+        // Report each keystroke once, including keys handled by native fields. The renderer
+        // targets the focused DOM element and bubbles the event to the document and window.
+        // The observer is app-global, so each root reports only its own window's keystrokes.
         let own_window = window;
         let focus_root = cx.weak_entity();
         // Set input modality before native fields and shortcuts send their own key events.
