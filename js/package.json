@@ -20,7 +20,8 @@
     "macos"
   ],
   "os": [
-    "darwin"
+    "darwin",
+    "linux"
   ],
   "engines": {
     "bun": ">=1.2"

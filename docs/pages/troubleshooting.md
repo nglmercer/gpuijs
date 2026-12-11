@@ -8,7 +8,7 @@ In a gpuijs checkout, the native host hasn't been built: run `cargo build` at th
 
 ### `gpuijs: @gpuijs/darwin-arm64 isn't installed`
 
-The prebuilt host package didn't install alongside `@gpuijs/core`. Reinstall with `bun install` (or `npm install`), and don't pass `--no-optional` or `--omit=optional`. On Linux there is no prebuilt host yet: build it from source (`cargo build`) or set `GPUIJS_HOST`. On Windows this message is expected.
+The prebuilt host package didn't install alongside `@gpuijs/core`. Reinstall with `bun install` (or `npm install`), and don't pass `--no-optional` or `--omit=optional`. On Linux there is no prebuilt npm host yet: [install from a pinned Git revision](cli.html#install-from-a-pinned-git-revision), build it from source (`cargo build`), or set `GPUIJS_HOST` manually. On Windows this message is expected.
 
 ### `gpuijs: no src/main.{tsx,jsx,ts,js} in <dir>`
 
