@@ -394,3 +394,17 @@ test("a sync rectangle already includes scroll reports queued on the socket", as
   r.dispatch({ type: "scroll", id: scroll.hid, scrollLeft: 0, scrollTop: 60, layoutFrame: 4 });
   expect(row.getBoundingClientRect().y).toBe(20);
 });
+
+test("a detached node does not expose its previously measured box", () => {
+  const r = createRenderer(() => {}, createHead(() => {}));
+  const node = r.createElement("div");
+  r.body.append(node);
+  const rect = { x: 6, y: 8, width: 30, height: 18 };
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect });
+  expect([node.getBoundingClientRect().width, node.offsetWidth, node.getClientRects().length]).toEqual([30, 30, 1]);
+  node.remove();
+  expect([node.getBoundingClientRect().width, node.offsetWidth, node.getClientRects().length]).toEqual([0, 0, 0]);
+  r.body.append(node);
+  r.dispatch({ t: "event", type: "resize", id: node.hid, rect });
+  expect([node.getBoundingClientRect().width, node.offsetWidth, node.getClientRects().length]).toEqual([30, 30, 1]);
+});

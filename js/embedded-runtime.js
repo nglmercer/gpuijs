@@ -24193,10 +24193,14 @@ var HostNode = {
     }
   },
   laidOut(children) {
+    if (!this.isConnected)
+      return {};
     this.ensureLayout(children);
     return layoutRect(this) ?? {};
   },
   clientRect(visual = true, ancestors) {
+    if (!this.isConnected)
+      return;
     const svg = this.tag !== "svg" && this.closestSvg();
     if (svg) {
       svg.ensureLayout(ancestors);
