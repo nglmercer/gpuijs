@@ -162,8 +162,29 @@ export const ImageNode = {
   },
 } satisfies ThisType<ImageHost>;
 
-// shortcut: EXIF orientation is ignored, so a rotated JPEG reports its stored width and height;
-// read the orientation tag if a library lays out phone photos by naturalWidth.
+function jpegExifOrientation(b: Buffer, start: number, end: number): number | null {
+  const ascii = (i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+  if (end - start < 14 || ascii(start, 6) !== "Exif\0\0") return null;
+  const tiff = start + 6;
+  const little = ascii(tiff, 2) === "II";
+  if (!little && ascii(tiff, 2) !== "MM") return null;
+  const u16 = (i: number) => little ? b.readUInt16LE(i) : b.readUInt16BE(i);
+  const u32 = (i: number) => little ? b.readUInt32LE(i) : b.readUInt32BE(i);
+  if (tiff + 8 > end || u16(tiff + 2) !== 42) return null;
+  const ifd = tiff + u32(tiff + 4);
+  if (ifd + 2 > end) return null;
+  const entries = u16(ifd);
+  for (let i = 0; i < entries; i++) {
+    const entry = ifd + 2 + i * 12;
+    if (entry + 12 > end) return null;
+    if (u16(entry) === 0x0112 && u16(entry + 2) === 3 && u32(entry + 4) === 1) {
+      const orientation = u16(entry + 8);
+      return orientation >= 1 && orientation <= 8 ? orientation : null;
+    }
+  }
+  return null;
+}
+
 /** An image file's pixel size from its header (PNG, JPEG, GIF, WebP, BMP); null for other formats. */
 export function imageSize(b: Buffer): ImageSize | null {
   const u16 = (i: number) => (b[i] << 8) | b[i + 1];
@@ -181,12 +202,23 @@ export function imageSize(b: Buffer): ImageSize | null {
     return null;
   }
   if (b[0] === 0xff && b[1] === 0xd8) {
-    // Segments up to the frame header (SOF0-15, except DHT, JPG and DAC).
+    // Segments up to the frame header (SOF0-15, except DHT, JPG and DAC). EXIF orientations
+    // 5-8 transpose the image; browsers report and draw that oriented size by default.
+    let transposed = false;
     for (let i = 2; i + 9 < b.length; ) {
       if (b[i] !== 0xff) return null;
       const marker = b[i + 1];
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) return { width: u16(i + 7), height: u16(i + 5) };
-      i += 2 + u16(i + 2);
+      const end = i + 2 + u16(i + 2);
+      if (marker === 0xe1) {
+        const orientation = jpegExifOrientation(b, i + 4, end);
+        transposed ||= orientation !== null && orientation >= 5;
+      }
+      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+        const width = u16(i + 7);
+        const height = u16(i + 5);
+        return transposed ? { width: height, height: width } : { width, height };
+      }
+      i = end;
     }
   }
   return null;

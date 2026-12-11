@@ -52,7 +52,8 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   only for the same known size and drop it once the node is measured again (src/tree/cache.rs);
 #   a grid item's % size behaves as auto while its tracks are sized (src/compute/grid/types/grid_item.rs).
 # - gpui: grid track lists, grid-auto-*, justify-self/justify-items on Style (src/geometry.rs, style.rs, taffy.rs);
-#   SVG images converted to BGRA like other formats (src/platform.rs); translate (with a px part
+#   SVG images converted to BGRA like other formats, and raster images decoded with their EXIF
+#   orientation applied (src/platform.rs); translate (with a px part
 #   for mixed calc()), rotate, scale, translate_after and transform_origin on Style (style.rs,
 #   taffy.rs); no mid-word line breaks and side-measured intrinsic text sizes
 #   (text_system/, elements/text.rs); hover kept while pressed (elements/div.rs); CSS group

@@ -36,7 +36,7 @@ Text children are drawn by GPUI's text system, with system fonts.
 <img src="/avatar.png" alt="" className="size-10 rounded-full object-cover" />
 ```
 
-`<img>` draws PNG, JPEG, WebP, GIF, BMP, TIFF and SVG files. `src` can be a path under `public/`, an absolute file path or an `http(s)` URL (downloaded once and cached). `object-fit` and `object-position` are supported, and rounded corners clip the image. See [Images, SVG and assets](assets.html).
+`<img>` draws PNG, JPEG, WebP, GIF, BMP, TIFF and SVG files. `src` can be a path under `public/`, an absolute file path or an `http(s)` URL (downloaded once and cached). EXIF orientation in JPEG, WebP and TIFF images is applied as browsers do by default, including in `naturalWidth`/`naturalHeight` and intrinsic sizing. `object-fit` and `object-position` are supported, and rounded corners clip the image. See [Images, SVG and assets](assets.html).
 
 ## SVG
 

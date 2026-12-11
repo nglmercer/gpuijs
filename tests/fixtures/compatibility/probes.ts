@@ -1376,6 +1376,21 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       equal(document.elementFromPoint(innerWidth, 1) === null, true);
       equal(document.elementFromPoint(1, innerHeight) === null, true);
     } },
+    { name: "Layout · EXIF orientation transposes a JPEG's natural size", async run(signal) {
+      const image = document.createElement("img");
+      image.src = "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/4QAiRXhpZgAATU0AKgAAAAgAAQESAAMAAAABAAYAAAAAAAD/2wBDAAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/2wBDAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQH/wAARCAABAAIDAREAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD2b4Mf8ke+FH/ZNfAv/qL6VX/MRxz/AMltxh/2VPEH/q2xZ/zI/tRf+VmX7RP/ALTq+lx/6/8A8QT/2Q==";
+      image.style.cssText = "position:fixed;left:26px;top:84px;width:20px;height:auto;z-index:30";
+      document.body.append(image);
+      try {
+        equal([image.naturalWidth, image.naturalHeight], [1, 2]);
+        await untilFrame(signal);
+        await untilFrame(signal);
+        const rect = image.getBoundingClientRect();
+        equal([Math.round(rect.width), Math.round(rect.height)], [20, 40]);
+      } finally {
+        image.remove();
+      }
+    } },
     { name: "Layout · Images report native border boxes and content sizes", async run(signal) {
       const image = document.createElement("img");
       image.src = transparentImage;

@@ -104,6 +104,24 @@ test("media calls go to the host after the element's commit, and its reports upd
   expect(sent.filter(isFrame("settled"))).toEqual([]);
 });
 
+function jpegWithOrientation(jpeg: Buffer, orientation: number) {
+  const tiff = Buffer.alloc(26);
+  tiff.write("II", 0, "latin1");
+  tiff.writeUInt16LE(42, 2);
+  tiff.writeUInt32LE(8, 4);
+  tiff.writeUInt16LE(1, 8);
+  tiff.writeUInt16LE(0x0112, 10);
+  tiff.writeUInt16LE(3, 12);
+  tiff.writeUInt32LE(1, 14);
+  tiff.writeUInt16LE(orientation, 18);
+  const payload = Buffer.concat([Buffer.from("Exif\0\0", "latin1"), tiff]);
+  const segment = Buffer.alloc(4);
+  segment[0] = 0xff;
+  segment[1] = 0xe1;
+  segment.writeUInt16BE(payload.length + 2, 2);
+  return Buffer.concat([jpeg.subarray(0, 2), segment, payload, jpeg.subarray(2)]);
+}
+
 test("an <img> learns its size from the file's header, and decodes pixels only when drawn", async () => {
   const { imageSize } = await import("./elements.ts");
   const canvas = skia().createCanvas(3, 2);
@@ -111,6 +129,8 @@ test("an <img> learns its size from the file's header, and decodes pixels only w
   for (const encoded of [canvas.toBuffer("image/png"), canvas.toBuffer("image/jpeg"), canvas.toBuffer("image/webp")]) {
     expect(imageSize(encoded)).toEqual({ width: 3, height: 2 });
   }
+  expect(imageSize(jpegWithOrientation(canvas.toBuffer("image/jpeg"), 6))).toEqual({ width: 2, height: 3 });
+  expect(imageSize(jpegWithOrientation(canvas.toBuffer("image/jpeg"), 3))).toEqual({ width: 3, height: 2 });
   expect(imageSize(Buffer.from("GIF89a\x03\x00\x02\x00", "latin1"))).toEqual({ width: 3, height: 2 });
   expect(imageSize(Buffer.from("<svg/>"))).toBeNull();
 

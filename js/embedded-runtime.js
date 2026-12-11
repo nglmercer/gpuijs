@@ -19184,7 +19184,7 @@ function createEditing(dom, notifySelection, offscreen = false) {
     if (!r)
       return false;
     const fragment = r.createContextualFragment(html);
-    if (!kidsOf(fragment).length)
+    if (!fragment || !kidsOf(fragment).length)
       return false;
     r.insertNode(fragment);
     selection.collapseToEnd();
@@ -19508,6 +19508,33 @@ var ImageNode = {
     return this.dom.loadImage(this);
   }
 };
+function jpegExifOrientation(b, start, end) {
+  const ascii = (i, n) => String.fromCharCode(...b.subarray(i, i + n));
+  if (end - start < 14 || ascii(start, 6) !== "Exif\x00\x00")
+    return null;
+  const tiff = start + 6;
+  const little = ascii(tiff, 2) === "II";
+  if (!little && ascii(tiff, 2) !== "MM")
+    return null;
+  const u16 = (i) => little ? b.readUInt16LE(i) : b.readUInt16BE(i);
+  const u32 = (i) => little ? b.readUInt32LE(i) : b.readUInt32BE(i);
+  if (tiff + 8 > end || u16(tiff + 2) !== 42)
+    return null;
+  const ifd = tiff + u32(tiff + 4);
+  if (ifd + 2 > end)
+    return null;
+  const entries = u16(ifd);
+  for (let i = 0;i < entries; i++) {
+    const entry = ifd + 2 + i * 12;
+    if (entry + 12 > end)
+      return null;
+    if (u16(entry) === 274 && u16(entry + 2) === 3 && u32(entry + 4) === 1) {
+      const orientation = u16(entry + 8);
+      return orientation >= 1 && orientation <= 8 ? orientation : null;
+    }
+  }
+  return null;
+}
 function imageSize(b) {
   const u16 = (i) => b[i] << 8 | b[i + 1];
   const le16 = (i) => b[i] | b[i + 1] << 8;
@@ -19530,13 +19557,22 @@ function imageSize(b) {
     return null;
   }
   if (b[0] === 255 && b[1] === 216) {
+    let transposed = false;
     for (let i = 2;i + 9 < b.length; ) {
       if (b[i] !== 255)
         return null;
       const marker = b[i + 1];
-      if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204)
-        return { width: u16(i + 7), height: u16(i + 5) };
-      i += 2 + u16(i + 2);
+      const end = i + 2 + u16(i + 2);
+      if (marker === 225) {
+        const orientation = jpegExifOrientation(b, i + 4, end);
+        transposed ||= orientation !== null && orientation >= 5;
+      }
+      if (marker >= 192 && marker <= 207 && marker !== 196 && marker !== 200 && marker !== 204) {
+        const width = u16(i + 7);
+        const height = u16(i + 5);
+        return transposed ? { width: height, height: width } : { width, height };
+      }
+      i = end;
     }
   }
   return null;
