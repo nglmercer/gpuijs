@@ -899,6 +899,7 @@ pub struct Window {
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
+    before_discrete_input: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     mouse_position: Point<Pixels>,
     platform_pointer_input: bool,
     pointer_inside: bool,
@@ -919,6 +920,7 @@ pub struct Window {
     redraw_before_present: Cell<bool>,
     /// gpuijs patch: when `draw_and_present_now` last presented.
     last_eager_present: Cell<Option<Instant>>,
+    eager_present_queued: bool,
     /// gpuijs patch: no frames are drawn or presented until then (see `hold_present`).
     hold_present_until: Cell<Option<Instant>>,
     pub(crate) last_input_timestamp: Rc<Cell<Instant>>,
@@ -1340,6 +1342,7 @@ impl Window {
             focus_listeners: SubscriberSet::new(),
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
+            before_discrete_input: None,
             mouse_position,
             platform_pointer_input: true,
             pointer_inside: hovered.get(),
@@ -1357,6 +1360,7 @@ impl Window {
             frame_timings: None,
             redraw_before_present: Cell::new(false),
             last_eager_present: Cell::new(None),
+            eager_present_queued: false,
             hold_present_until: Cell::new(None),
             last_input_timestamp,
             refreshing: false,
@@ -1544,13 +1548,25 @@ impl Window {
     /// when the JS turn releases its hold. Rate-limit eager presentation to one per 8 ms.
     pub fn draw_and_present_now(&mut self, cx: &mut App) {
         let dirty = self.invalidator.is_dirty();
-        if self.presentation_held()
-            || !(dirty || self.needs_present.get())
-            || self
-                .last_eager_present
-                .get()
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(8))
+        if self.presentation_held() || !(dirty || self.needs_present.get()) {
+            return;
+        }
+        if let Some(delay) = self.last_eager_present.get()
+            .and_then(|last| Duration::from_millis(8).checked_sub(last.elapsed()))
+            .filter(|delay| !delay.is_zero())
         {
+            if !self.eager_present_queued {
+                self.eager_present_queued = true;
+                self.spawn(cx, async move |cx| {
+                    cx.background_executor.timer(delay).await;
+                    let _ = cx.update(|window, cx| {
+                        window.eager_present_queued = false;
+                        if window.is_window_visible() {
+                            window.draw_and_present_now(cx);
+                        }
+                    });
+                }).detach();
+            }
             return;
         }
         self.last_eager_present.set(Some(Instant::now()));
@@ -4317,15 +4333,15 @@ impl Window {
         self.refresh();
     }
 
+    /// gpuijs patch: synchronize pending application layout before a button or keyboard event.
+    pub fn on_before_discrete_input(&mut self, callback: impl Fn(&mut Window, &mut App) + 'static) {
+        self.before_discrete_input = Some(Rc::new(callback));
+    }
+
     /// Dispatch a mouse or keyboard event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
         self.last_input_timestamp.set(Instant::now());
-        // Handlers may set this to false by calling `stop_propagation`.
-        cx.propagate_event = true;
-        // Handlers may set this to true by calling `prevent_default`.
-        self.default_prevented = false;
-
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
@@ -4412,16 +4428,32 @@ impl Window {
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
         };
 
+        let press = matches!(event, PlatformInput::MouseDown(_));
+        let discrete = press || matches!(event, PlatformInput::KeyDown(_));
+        let prepare = if discrete { self.before_discrete_input.clone() } else { None };
+        if let Some(prepare) = &prepare {
+            prepare(self, cx);
+        }
+
+        // Handlers can change these with stop_propagation or prevent_default.
+        cx.propagate_event = true;
+        self.default_prevented = false;
+        let focus = self.focus;
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
             self.dispatch_key_event(any_key_event, cx);
         }
-
-        DispatchEventResult {
+        let result = DispatchEventResult {
             propagate: cx.propagate_event,
             default_prevented: self.default_prevented,
+        };
+
+        // Refresh the platform input handler before an IME commit, after deferred pointerdown.
+        if press && self.focus != focus && let Some(prepare) = prepare {
+            self.defer(cx, move |window, cx| prepare(window, cx));
         }
+        result
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
