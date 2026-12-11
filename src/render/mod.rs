@@ -408,7 +408,12 @@ impl Root {
                     continue;
                 }
                 if matches!(msg, Msg::LayoutSettled) {
-                    let _ = cx.update_window(window, |_, window, _| window.hold_present(None));
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        window.hold_present(None);
+                        if !shell.unsettled() {
+                            window.draw_and_present_now(cx);
+                        }
+                    });
                     let _ = this.update(cx, |root, _| {
                         if let Some(bench) = &mut root.bench {
                             bench.layout_settlements += 1;

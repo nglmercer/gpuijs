@@ -853,6 +853,22 @@ test("native keys target a focused text input and bubble once", async () => {
   }
 });
 
+test("focusing a new native control commits its pending type and value", async () => {
+  const { r, sent } = setup(h("div", null));
+  await tick();
+  const slider = r.createElement("input");
+  slider.type = "range";
+  slider.value = "6";
+  r.body.appendChild(slider);
+  slider.focus();
+  const focus = sent.filter(isFrame("commit")).find((frame) =>
+    frame.ops.some((op) => "focus" in op && op.focus === slider.hid));
+  expect(lastWireProps(commitOps(focus), slider.hid)).toMatchObject({
+    attrs: { type: "range" },
+    value: "6",
+  });
+});
+
 test("printable keydowns synthesize cancelable keypress events", async () => {
   const seen: unknown[] = [];
   let box!: HostElement;

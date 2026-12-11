@@ -27257,7 +27257,7 @@ function createRenderer(send, sheets, { offscreen = false, dispatchSelectionChan
     editing.focusChanged(node);
     if (notifyHost) {
       queue({ focus: node?.hid ?? null });
-      flush();
+      flushStyleWrites();
     }
   }
   return {
