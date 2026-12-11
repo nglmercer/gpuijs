@@ -2,6 +2,7 @@
 
 mod ime;
 mod layout;
+pub(super) mod picker;
 mod range;
 
 use std::cell::{Cell, RefCell};
@@ -94,6 +95,13 @@ struct ResizeDrag {
     mode: Resize,
 }
 
+/// Which color-picker surface a drag is acting on.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum PickerDrag {
+    Sv,
+    Hue,
+}
+
 pub struct TextInput {
     id: u64,
     bridge: Bridge,
@@ -135,6 +143,18 @@ pub struct TextInput {
     /// Answers awaited, by the seq the event carried.
     clipboard_pending: std::collections::HashMap<u64, PendingClipboard>,
     clipboard_seq: u64,
+    /// The internal picker popup (color/date/time/datetime-local) is open.
+    pub picker_open: bool,
+    /// Hue of the color picker, kept separately so saturation/value moves don't lose it on grays.
+    pub picker_hue: f32,
+    /// The month the calendar shows.
+    pub picker_view: (i32, u32),
+    /// The time the time rows edit.
+    pub picker_time: (u32, u32),
+    pub picker_drag: Option<PickerDrag>,
+    /// Bounds of the color picker's surfaces, written as their canvases paint.
+    pub sv_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
+    pub hue_bounds: Rc<RefCell<Option<Bounds<Pixels>>>>,
 }
 
 /// A clipboard action whose default waits on JS's answer (see `clipboard_listening`): the
@@ -187,6 +207,13 @@ impl TextInput {
             clipboard_listening: Rc::default(),
             clipboard_pending: std::collections::HashMap::new(),
             clipboard_seq: 0,
+            picker_open: false,
+            picker_hue: 0.0,
+            picker_view: { let (y, m, _) = picker::today(); (y, m) },
+            picker_time: (0, 0),
+            picker_drag: None,
+            sv_bounds: Rc::default(),
+            hue_bounds: Rc::default(),
         }
     }
 
@@ -284,8 +311,130 @@ impl TextInput {
         );
     }
 
+    /// Whether this input type has an internal picker popup.
+    pub fn has_picker(&self) -> bool {
+        picker::picker_type(&self.props).is_some()
+    }
+
+    /// Open the picker with its state initialized from the current value (or today/now/black).
+    pub fn open_picker(&mut self, cx: &mut Context<Self>) {
+        let Some(kind) = picker::picker_type(&self.props) else { return };
+        match kind {
+            "color" => {
+                let rgb = picker::parse_hex(&self.content).unwrap_or((0, 0, 0));
+                let (h, _, _) = picker::rgb_hsv(rgb.0, rgb.1, rgb.2);
+                self.picker_hue = h;
+            }
+            "date" | "datetime-local" => {
+                let date_part = if kind == "datetime-local" {
+                    self.content.split('T').next().unwrap_or("")
+                } else {
+                    self.content.as_ref()
+                };
+                let (y, m, _) = picker::parse_date(date_part).unwrap_or_else(picker::today);
+                self.picker_view = (y, m);
+                if kind == "datetime-local" {
+                    self.picker_time = self
+                        .content
+                        .split('T')
+                        .nth(1)
+                        .and_then(picker::parse_time)
+                        .unwrap_or((0, 0));
+                }
+            }
+            "time" => {
+                self.picker_time = picker::parse_time(&self.content).unwrap_or((0, 0));
+            }
+            _ => {}
+        }
+        self.picker_open = true;
+        cx.notify();
+    }
+
+    pub fn close_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker_open {
+            self.picker_open = false;
+            self.picker_drag = None;
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_picker(&mut self, cx: &mut Context<Self>) {
+        if self.picker_open {
+            self.close_picker(cx);
+        } else {
+            self.open_picker(cx);
+        }
+    }
+
+    /// A color committed from the picker surface: the control keeps its `#rrggbb` text.
+    fn commit_picker_color(&mut self, cx: &mut Context<Self>) {
+        let rgb = picker::parse_hex(&self.content).unwrap_or((0, 0, 0));
+        let (_, s, v) = picker::rgb_hsv(rgb.0, rgb.1, rgb.2);
+        self.content = picker::hex_of(picker::hsv_rgb(self.picker_hue, s, v)).into();
+        self.edited();
+        cx.notify();
+    }
+
+    pub fn pick_sv(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = *self.sv_bounds.borrow() else { return };
+        let sat = ((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0);
+        let val = 1.0 - ((position.y - bounds.origin.y) / bounds.size.height).clamp(0.0, 1.0);
+        self.content = picker::hex_of(picker::hsv_rgb(self.picker_hue, sat, val)).into();
+        self.edited();
+        cx.notify();
+    }
+
+    pub fn pick_hue(&mut self, position: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(bounds) = *self.hue_bounds.borrow() else { return };
+        self.picker_hue = ((position.x - bounds.origin.x) / bounds.size.width).clamp(0.0, 1.0) * 360.0;
+        self.commit_picker_color(cx);
+    }
+
+    /// A day cell in the calendar, in the input's value format; selecting a day closes a plain
+    /// date picker, while datetime-local stays open for its time rows.
+    pub fn pick_day(&mut self, year: i32, month: u32, day: u32, cx: &mut Context<Self>) {
+        let date = format!("{year:04}-{month:02}-{day:02}");
+        if picker::picker_type(&self.props) == Some("datetime-local") {
+            let (h, m) = self.picker_time;
+            self.content = format!("{date}T{h:02}:{m:02}").into();
+        } else {
+            self.content = date.into();
+            self.close_picker(cx);
+        }
+        self.edited();
+        cx.notify();
+    }
+
+    /// The time rows commit `HH:MM` (or the datetime's time part) on every step.
+    pub fn commit_picker_time(&mut self, cx: &mut Context<Self>) {
+        let (h, m) = self.picker_time;
+        if picker::picker_type(&self.props) == Some("datetime-local") {
+            let date = self
+                .content
+                .split('T')
+                .next()
+                .filter(|part| picker::parse_date(part).is_some())
+                .map(str::to_owned)
+                .unwrap_or_else(|| {
+                    let (y, mo, d) = picker::today();
+                    format!("{y:04}-{mo:02}-{d:02}")
+                });
+            self.content = format!("{date}T{h:02}:{m:02}").into();
+        } else {
+            self.content = format!("{h:02}:{m:02}").into();
+        }
+        self.edited();
+        cx.notify();
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
+        if self.picker_open && k.key == "escape" {
+            self.close_picker(cx);
+            cx.stop_propagation();
+            return;
+        }
         if !self.multiline
             && is_number(&self.props)
             && !k.modifiers.platform
@@ -458,6 +607,11 @@ impl TextInput {
         // Control labels are not editable text: clicking activates the control through the
         // page click path, but must not leave a caret or start a selection.
         if is_file(&self.props) || is_button_input(&self.props) || is_color(&self.props) {
+            // A color input activates its picker from anywhere in the control, as Chrome's
+            // color well does; file and button inputs only activate through the click path.
+            if is_color(&self.props) {
+                self.toggle_picker(cx);
+            }
             return;
         }
         self.is_selecting = true;

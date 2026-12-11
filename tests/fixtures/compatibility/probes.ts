@@ -30,6 +30,18 @@ async function expectPixel(bench: Bench, path: string, x: number, y: number, exp
   }
 }
 
+async function expectPixelNear(bench: Bench, path: string, x: number, y: number, expected: number[], tolerance = 16) {
+  const reply = await bench.cmd({ cmd: "screenshot", path, diagnostics: true }, 700);
+  if (!reply.screenshot) throw new Error(String(reply.error ?? "GPUiJS frame capture failed"));
+  const frame = decodePng(new Uint8Array(await Bun.file(path).arrayBuffer()));
+  const scale = devicePixelRatio;
+  const offset = (Math.floor(y * scale) * frame.width + Math.floor(x * scale)) * 4;
+  const actual = Array.from(frame.data.subarray(offset, offset + 4));
+  if (!actual.every((channel, i) => Math.abs(channel - expected[i]) <= tolerance)) {
+    throw new Error(`Expected ${JSON.stringify(expected)}±${tolerance}, received ${JSON.stringify(actual)} at (${x}, ${y})`);
+  }
+}
+
 export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
   const socket = process.env.GPUIJS_BENCH_SOCKET;
   return [
@@ -2267,6 +2279,110 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         checkbox.remove();
         radios.forEach((radio) => radio.remove());
         style.remove();
+      }
+    } }, { name: "Forms · Native color input opens its picker and commits from the square", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.setAttribute("type", "color");
+      input.value = "#ff0000";
+      input.style.cssText = "position:fixed;left:26px;top:336px;width:80px;height:22px;z-index:30";
+      document.body.append(input);
+      const events: string[] = [];
+      input.addEventListener("input", () => events.push("input"));
+      input.addEventListener("change", () => events.push("change"));
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      const click = async (x: number, y: number) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 900);
+        equal(reply.injected, true);
+        await frames();
+      };
+      try {
+        const rect = input.getBoundingClientRect();
+        await click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        // The popup anchors at the input's bottom-left corner, 4px below it; the saturation/value
+        // square starts at its 8px padding. The hue of #ff0000 is red: the square's top-right is
+        // pure red and its bottom-left black, which also proves the panel paints above the page.
+        const panelX = rect.x;
+        const panelY = rect.bottom + 4;
+        const path = "/tmp/gpuijs-picker-compat.png";
+        await expectPixelNear(bench, path, panelX + 8 + 170, panelY + 8 + 4, [245, 5, 5, 255]);
+        await expectPixelNear(bench, path, panelX + 8 + 90, panelY + 8 + 106, [10, 10, 10, 255], 30);
+        // A press partway across commits that color live.
+        await click(panelX + 8 + 40, panelY + 8 + 30);
+        equal(/^#[0-9a-f]{6}$/.test(input.value), true);
+        if (input.value === "#ff0000") throw new Error(`the square press did not change the color: ${input.value}`);
+        equal(events.includes("input"), true);
+      } finally {
+        input.remove();
+      }
+    } }, { name: "Forms · Native date input picks a calendar day", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.setAttribute("type", "date");
+      input.style.cssText = "position:fixed;left:26px;top:380px;width:130px;height:22px;z-index:30";
+      document.body.append(input);
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      const click = async (x: number, y: number) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 900);
+        equal(reply.injected, true);
+        await frames();
+      };
+      try {
+        const rect = input.getBoundingClientRect();
+        // The indicator is the trailing 16px of the control.
+        await click(rect.right - 8, rect.y + rect.height / 2);
+        const now = new Date();
+        const year = now.getFullYear();
+        const month = now.getMonth();
+        const day = now.getDate();
+        const first = new Date(year, month, 1).getDay();
+        const index = first + day - 1;
+        const [row, col] = [Math.floor(index / 7), index % 7];
+        const panelX = rect.x;
+        const panelY = rect.bottom + 4;
+        // Layout: 8px padding, 20px header, 4px margin, 14px weekday row, then 22px rows.
+        const cellX = panelX + 8 + col * 26 + 12;
+        const cellY = panelY + 32 + 16 + row * 22 + 10;
+        await click(cellX, cellY);
+        const pad = (n: number) => String(n).padStart(2, "0");
+        equal(input.value, `${year}-${pad(month + 1)}-${pad(day)}`);
+      } finally {
+        input.remove();
+      }
+    } }, { name: "Forms · Native time input steps its picker rows", timeoutMs: 8000, async run(signal: AbortSignal) {
+      const bench = await Bench.connect(socket);
+      const input = document.createElement("input");
+      input.setAttribute("type", "time");
+      input.value = "10:30";
+      input.style.cssText = "position:fixed;left:26px;top:420px;width:100px;height:22px;z-index:30";
+      document.body.append(input);
+      const frames = async () => {
+        await untilFrame(signal);
+        await untilFrame(signal);
+      };
+      const click = async (x: number, y: number) => {
+        const reply = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 900);
+        equal(reply.injected, true);
+        await frames();
+      };
+      try {
+        const rect = input.getBoundingClientRect();
+        await click(rect.right - 8, rect.y + rect.height / 2);
+        const panelX = rect.x;
+        const panelY = rect.bottom + 4;
+        // Rows: 8px padding plus 4px margin, 18px rows with 4px gaps; "+" ends the row at x+112.
+        await click(panelX + 122, panelY + 8 + 4 + 9);
+        equal(input.value, "11:30");
+        await click(panelX + 122, panelY + 8 + 4 + 9 + 22);
+        equal(input.value, "11:31");
+      } finally {
+        input.remove();
       }
     } }, { name: "Editing · Native vertical caret movement keeps its horizontal goal", timeoutMs: 5000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);

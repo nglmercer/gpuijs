@@ -63,9 +63,11 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Date fields
 
-`type="date"` uses the browser's value semantics: scripted/default values must be valid `yyyy-mm-dd` calendar dates, invalid writes read empty, `valueAsNumber` is the UTC-midnight timestamp and `valueAsDate` round-trips a `Date`. `stepUp()`/`stepDown()` step in days on the `min` lattice (or the epoch), clamped to `min`/`max`; `step="any"` makes them throw `InvalidStateError`, and constraint validation reports `rangeUnderflow`, `rangeOverflow` and `stepMismatch`. Editing is still plain text and there is no calendar popup yet.
+`type="date"` uses the browser's value semantics: scripted/default values must be valid `yyyy-mm-dd` calendar dates, invalid writes read empty, `valueAsNumber` is the UTC-midnight timestamp and `valueAsDate` round-trips a `Date`. `stepUp()`/`stepDown()` step in days on the `min` lattice (or the epoch), clamped to `min`/`max`; `step="any"` makes them throw `InvalidStateError`, and constraint validation reports `rangeUnderflow`, `rangeOverflow` and `stepMismatch`.
 
-`month`, `week`, `time` and `datetime-local` have the same scripted-value treatment: strict formats validate calendar dates, ISO week numbers and clock times; invalid writes read empty; `datetime-local` accepts a space separator and normalizes it to `T`; `valueAsNumber` uses each type's browser unit (months, milliseconds or milliseconds since the epoch); `valueAsDate` is exposed where browsers expose one. Their default steps are one month, one week and one minute, and fractional/declared steps use the same lattice and validation rules. Editing is still plain text and there are no picker popups yet.
+`month`, `week`, `time` and `datetime-local` have the same scripted-value treatment: strict formats validate calendar dates, ISO week numbers and clock times; invalid writes read empty; `datetime-local` accepts a space separator and normalizes it to `T`; `valueAsNumber` uses each type's browser unit (months, milliseconds or milliseconds since the epoch); `valueAsDate` is exposed where browsers expose one. Their default steps are one month, one week and one minute, and fractional/declared steps use the same lattice and validation rules.
+
+`date`, `time` and `datetime-local` open an internal picker popup from the dropdown indicator at the control's trailing edge, from `showPicker()`, or close with Escape: a month calendar for dates (a day click commits and closes), hour/minute stepper rows for times (each step commits live), and both combined for `datetime-local`. Commits fire `input`/`change` like typing does. Editing is still plain text as well, the calendar always starts on the value's month or today, `month`/`week` have no popups, and `min`/`max` don't constrain the pickers yet.
 
 ### File fields
 
@@ -73,7 +75,7 @@ Setting `el.value = "..."` from JavaScript (flatpickr does this to show the pick
 
 ### Color fields
 
-`type="color"` draws as a native-style color well: its value is normalized to lowercase `#rrggbb` and invalid or empty writes become `#000000`. The swatch follows scripted value changes, and typing does not edit it. There is no color-picker popup yet.
+`type="color"` draws as a native-style color well: its value is normalized to lowercase `#rrggbb` and invalid or empty writes become `#000000`. The swatch follows scripted value changes, and typing does not edit it. Clicking the well or calling `showPicker()` opens an internal color picker: a saturation/value square over a hue strip (pressing or dragging commits live, as Chrome does), a preview swatch and the hex value. Escape or clicking elsewhere closes it.
 
 ### Button inputs
 
@@ -90,7 +92,7 @@ Text-like inputs (`text`, `search`, `url`, `tel`, `password`) and `<textarea>`s 
 ### Limitations
 
 - **`<textarea>` is multiline.** Lines wrap, Enter inserts a newline, and Up/Down move across lines; selection can span rows. `rows` and `cols` size it, and `field-sizing: content` grows it with its content. It has a browser-style resize grip; `resize: both` (the textarea default), `horizontal`/`inline`, `vertical`/`block` and `none` control which axes dragging writes to the inline size.
-- **Other input types are text fields.** `date` and the other temporal types have browser value/step/validation semantics but edit as plain text and have no picker popups yet. `color` has value normalization and a color well but no picker popup yet. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
+- **Other input types are text fields.** `date`, `time` and `datetime-local` have browser value/step/validation semantics, edit as plain text and open internal picker popups (calendar, time steppers); `month`/`week` have no popups. `color` has value normalization, a color well and an internal color picker. `file` opens the native chooser and has browser-style chrome; `number` has numeric typing, spinner buttons and keyboard stepping; `password` and `range` have native behaviour, below.
 
 ## Checkboxes and radios
 

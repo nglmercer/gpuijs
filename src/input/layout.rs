@@ -11,7 +11,7 @@ use gpui::{
 
 use crate::editing::clamp_range_to_text;
 
-use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_color, is_file, is_number, masked_text};
+use super::{CONTEXT, TextInput, display_offset_for_content, is_button_input, is_color, is_file, is_number, masked_text, picker};
 
 /// The label a button input draws. Empty submit/reset values fall back to Chrome's default
 /// labels; `button` has none.
@@ -526,12 +526,45 @@ fn color_swatch(input: &TextInput) -> impl IntoElement {
     .size_full()
 }
 
+/// The dropdown indicator of date/time/datetime-local inputs, like the calendar and clock
+/// icons Chrome shows at the control's trailing edge. Pressing it toggles the picker popup.
+fn picker_indicator(input: &TextInput, cx: &mut Context<TextInput>) -> Option<impl IntoElement> {
+    if input.props.disabled || !input.has_picker() || is_color(&input.props) {
+        return None;
+    }
+    Some(
+        div()
+            .id(("picker-indicator", input.id))
+            .absolute()
+            .top(px(1.0))
+            .bottom(px(1.0))
+            .right(px(1.0))
+            .w(px(16.0))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor(CursorStyle::Arrow)
+            .text_size(px(8.0))
+            .text_color(gpui::rgba(0x00000099))
+            .child(if input.picker_open { "▴" } else { "▾" })
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                if !this.props.disabled {
+                    window.focus(&this.focus_handle);
+                    this.toggle_picker(cx);
+                }
+                cx.stop_propagation();
+            })),
+    )
+}
+
 /// Adds the text element and any control-internal chrome. The number trailing padding keeps
 /// the value from painting underneath the spinner buttons.
 fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible: bool, cx: &mut Context<TextInput>) -> E {
     let el = if is_file(&input.props) { el.child(file_chrome()) } else { el };
     let el = if is_color(&input.props) { el.child(color_swatch(input)) } else { el };
     let el = el.child(TextElement { input: cx.entity() });
+    let el = if let Some(indicator) = picker_indicator(input, cx) { el.child(indicator) } else { el };
+    let el = if let Some(popup) = picker::picker_popup(input, cx) { el.child(popup) } else { el };
     if let Some(grip) = resize_grip(input, cx) {
         return el.child(grip);
     }
@@ -543,10 +576,17 @@ fn finish_text_input<E: ParentElement>(el: E, input: &TextInput, spinner_visible
 
 impl Render for TextInput {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The picker is chrome of the focused control: clicking anywhere else in the page blurs
+        // the input, and the popup closes with it, as browser pickers do.
+        if self.picker_open && !self.focus_handle.is_focused(window) {
+            self.close_picker(cx);
+        }
         let el = div().size_full().flex().relative().key_context(CONTEXT);
         let el = if self.multiline { el.items_start() } else { el.items_center() };
         let number = !self.multiline && is_number(&self.props) && self.native_appearance.get();
         let el = if number { el.pr(px(15.0)) } else { el };
+        let has_indicator = !self.multiline && !self.props.disabled && self.has_picker() && !is_color(&self.props);
+        let el = if has_indicator { el.pr(px(16.0)) } else { el };
         let spinner_visible = number && self.focus_handle.is_focused(window);
         if self.props.disabled {
             return finish_text_input(el, self, spinner_visible, cx);
