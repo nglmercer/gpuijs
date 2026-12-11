@@ -38,7 +38,7 @@
     "test": "bun test src",
     "check": "bun run typecheck && bun run test",
     "typecheck": "tsc --noEmit",
-    "build:embedded": "bun build embedded-entry.ts --target=bun --packages=bundle --external @napi-rs/canvas --outfile=embedded-runtime.js"
+    "build:embedded": "bun build-embedded.ts"
   },
   "exports": {
     ".": "./src/adapters/index.ts",
