@@ -854,6 +854,10 @@ impl PlatformWindow for WindowsWindow {
         self.0.state.borrow_mut().renderer.draw(scene).log_err();
     }
 
+    fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        self.0.state.borrow_mut().renderer.capture_rgba(scene)
+    }
+
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
         self.0.state.borrow().renderer.sprite_atlas()
     }

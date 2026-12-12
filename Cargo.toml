@@ -124,7 +124,9 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   an `App::active_external_paths` accessor (app.rs) so the host can read the
 #   paths of an OS file drag while gpui dispatches its synthetic mouse events
 #   for it, and forward them to JS, and an `ExternalPaths::new` constructor
-#   (interactive.rs) so tests can simulate platform file drops.
+#   (interactive.rs) so tests can simulate platform file drops; offscreen frame capture/readback
+#   for bench screenshots (platform.rs, window.rs, platform/blade/blade_renderer.rs,
+#   platform/linux/{x11,wayland}/window.rs, platform/windows/{window,directx_renderer}.rs).
 # - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }

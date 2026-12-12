@@ -283,7 +283,7 @@ impl DirectXRenderer {
         Ok(())
     }
 
-    pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
+    fn draw_scene(&mut self, scene: &Scene) -> Result<()> {
         self.pre_draw()?;
         for batch in scene.batches() {
             match batch {
@@ -312,7 +312,89 @@ impl DirectXRenderer {
                     scene.polychrome_sprites.len(),
                     scene.surfaces.len(),))?;
         }
+        Ok(())
+    }
+
+    pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
+        self.draw_scene(scene)?;
         self.present()
+    }
+
+    /// gpuijs patch: renders without presenting and reads the swap-chain
+    /// render target back as RGBA8 for in-host frame capture.
+    pub(crate) fn capture_rgba(&mut self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
+        match self.capture_rgba_impl(scene) {
+            Ok(frame) => Some(frame),
+            Err(error) => {
+                log::error!("DirectX frame capture failed: {error:?}");
+                None
+            }
+        }
+    }
+
+    fn capture_rgba_impl(&mut self, scene: &Scene) -> Result<(u32, u32, Vec<u8>)> {
+        self.draw_scene(scene)?;
+        let width = self.resources.width;
+        let height = self.resources.height;
+        anyhow::ensure!(width > 0 && height > 0, "empty render target");
+
+        let staging = unsafe {
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: width,
+                Height: height,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: RENDER_TARGET_FORMAT,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+            };
+            let mut texture = None;
+            self.devices
+                .device
+                .CreateTexture2D(&desc, None, Some(&mut texture))
+                .context("Creating capture staging texture")?;
+            texture.context("Creating capture staging texture")?
+        };
+
+        unsafe {
+            self.devices
+                .device_context
+                .CopyResource(&staging, &*self.resources.render_target);
+            let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
+            self.devices
+                .device_context
+                .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                .context("Mapping capture staging texture")?;
+            if mapped.pData.is_null() {
+                self.devices.device_context.Unmap(&staging, 0);
+                anyhow::bail!("capture staging texture mapped null");
+            }
+            let row_bytes = width as usize * 4;
+            let mut out = vec![0u8; row_bytes * height as usize];
+            for y in 0..height as usize {
+                let src = (mapped.pData as *const u8).add(y * mapped.RowPitch as usize);
+                let dst = out.as_mut_ptr().add(y * row_bytes);
+                std::ptr::copy_nonoverlapping(src, dst, row_bytes);
+            }
+            self.devices.device_context.Unmap(&staging, 0);
+
+            for px in out.chunks_exact_mut(4) {
+                px.swap(0, 2); // BGRA render target -> RGBA PNG pixels
+                if px[3] != 0 && px[3] != 255 {
+                    let a = px[3] as u32;
+                    for c in px.iter_mut().take(3) {
+                        *c = ((*c as u32 * 255) / a).min(255) as u8;
+                    }
+                }
+            }
+            Ok((width, height, out))
+        }
     }
 
     pub(crate) fn resize(&mut self, new_size: Size<DevicePixels>) -> Result<()> {
