@@ -254,6 +254,7 @@
         "@gpuijs/darwin-arm64": "0.1.0",
         "@gpuijs/darwin-x64": "0.1.0",
         "@gpuijs/linux-x64": "0.1.0",
+        "@gpuijs/win32-arm64": "0.1.0",
         "@gpuijs/win32-x64": "0.1.0",
       },
       "peerDependencies": {
@@ -276,6 +277,10 @@
     },
     "npm/linux-x64": {
       "name": "@gpuijs/linux-x64",
+      "version": "0.1.0",
+    },
+    "npm/win32-arm64": {
+      "name": "@gpuijs/win32-arm64",
       "version": "0.1.0",
     },
     "npm/win32-x64": {
@@ -422,6 +427,8 @@
     "@gpuijs/darwin-x64": ["@gpuijs/darwin-x64@workspace:npm/darwin-x64"],
 
     "@gpuijs/linux-x64": ["@gpuijs/linux-x64@workspace:npm/linux-x64"],
+
+    "@gpuijs/win32-arm64": ["@gpuijs/win32-arm64@workspace:npm/win32-arm64"],
 
     "@gpuijs/win32-x64": ["@gpuijs/win32-x64@workspace:npm/win32-x64"],
 

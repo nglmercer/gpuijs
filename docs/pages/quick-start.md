@@ -7,7 +7,7 @@ This page takes you from an empty directory to a running app, and then to a pack
 | Tool | Why |
 | --- | --- |
 | **macOS** (Apple silicon or Intel) | The host draws with Metal and uses AppKit for windows, menus and dialogs. |
-| **Windows 10 (22H2) or Windows 11 x64** | Use x64 Bun and a Direct3D 11 driver. See [Windows packaging](shipping.html#windows). |
+| **Windows 10 (22H2) or Windows 11 x64** | Use x64 Bun and a Direct3D 11 driver. ARM64 host packaging exists but runtime validation requires ARM64 hardware. See [Windows packaging](shipping.html#windows). |
 | **[Bun](https://bun.sh)** (1.2 or later; gpuijs is developed on 1.4) | Runs the app, bundles it and compiles its CSS. |
 
 The native host comes prebuilt from npm, so you don't need Rust. To build gpuijs itself, see [From source](#from-source).

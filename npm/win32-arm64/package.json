@@ -1,0 +1,21 @@
+{
+  "name": "@gpuijs/win32-arm64",
+  "version": "0.1.0",
+  "description": "The gpuijs native host for Windows (ARM64)",
+  "license": "MIT",
+  "homepage": "https://gpuijs.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gpuijs/gpuijs.git",
+    "directory": "npm/win32-arm64"
+  },
+  "os": [
+    "win32"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "gpuijs.exe"
+  ]
+}

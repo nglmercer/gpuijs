@@ -1,6 +1,12 @@
-# Run from a native x64 PowerShell after cargo build --release.
-# Stage and inspect both tarballs without publishing. Install them outside the
-# checkout so the CLI must find the optional host through package resolution.
+# Run from a native x64 PowerShell after cargo build --release. For ARM64, pass
+# -Arch arm64 after `cargo build --release --target aarch64-pc-windows-msvc`.
+# Stage and inspect the tarballs without publishing. x64 also installs them outside
+# the checkout so the CLI must find the optional host through package resolution;
+# ARM64 runtime validation requires Windows ARM64 hardware or a suitable runner.
+param(
+  [ValidateSet('x64', 'arm64')]
+  [string]$Arch = 'x64'
+)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 Push-Location $root
@@ -11,11 +17,18 @@ try {
   }
   $stage = Join-Path $root 'target/windows-pack'
   New-Item -ItemType Directory -Force $stage | Out-Null
-  $hostDir = 'npm/win32-x64'
-  Copy-Item 'target/release/gpuijs.exe' $hostDir
+  $hostDir = "npm/win32-$Arch"
+  $hostExe = if ($Arch -eq 'arm64') {
+    'target/aarch64-pc-windows-msvc/release/gpuijs.exe'
+  } else {
+    'target/release/gpuijs.exe'
+  }
+  if (!(Test-Path $hostExe)) { throw "Build the Windows $Arch host first: missing $hostExe" }
+  Copy-Item $hostExe $hostDir
   $core = Get-Content js/package.json -Raw | ConvertFrom-Json
   $binary = Get-Content "$hostDir/package.json" -Raw | ConvertFrom-Json
-  if ($core.optionalDependencies.'@gpuijs/win32-x64' -ne $binary.version) {
+  $packageName = "@gpuijs/win32-$Arch"
+  if ($core.optionalDependencies.$packageName -ne $binary.version) {
     throw 'Update the Windows package version and core optional dependency together'
   }
   function Pack-GpuijsPackage($dir, $required) {
@@ -26,8 +39,24 @@ try {
     }
     return (Join-Path $stage $packed.filename)
   }
+  function Assert-PeMachine($path, $machine, $label) {
+    $bytes = [IO.File]::ReadAllBytes($path)
+    $pe = [BitConverter]::ToInt32($bytes, 0x3c)
+    $actual = [BitConverter]::ToUInt16($bytes, $pe + 4)
+    if ($actual -ne $machine) {
+      throw "$label has PE machine 0x$($actual.ToString('x4')), expected 0x$($machine.ToString('x4'))"
+    }
+  }
   $binaryFile = Pack-GpuijsPackage $hostDir 'gpuijs.exe'
   $coreFile = Pack-GpuijsPackage 'js' 'bin/gpuijs.js'
+  Assert-PeMachine (Join-Path $hostDir 'gpuijs.exe') ($(if ($Arch -eq 'arm64') { 0xaa64 } else { 0x8664 })) "$hostExe"
+
+  if ($Arch -eq 'arm64') {
+    Write-Host "ARM64 host package ready at $binaryFile"
+    Write-Host 'ARM64 portable-app/runtime validation requires Windows ARM64 hardware or a suitable runner.'
+    return
+  }
+
   $app = Join-Path ([IO.Path]::GetTempPath()) "gpuijs smoke $([Guid]::NewGuid())"
   New-Item -ItemType Directory -Force $app | Out-Null
   Copy-Item scripts/windows-smoke/package.json $app
