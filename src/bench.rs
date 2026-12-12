@@ -3,13 +3,16 @@
 //!
 //! - `{"id":1,"cmd":"query","selector":".menu-item","index":2}` →
 //!   `{"id":1,"rect":{"x":..,"y":..,"width":..,"height":..,"value":..}}` (`null` when nothing
-//!   matches; `value` is a field's text);
+//!   matches; `value` is a field's text). Replies also carry the JS viewport and
+//!   `devicePixelRatio`, for comparison with the native window metrics below;
 //! - `{"id":2,"cmd":"input","input":{"kind":"move","x":10,"y":20}}` → `{"id":2,"ms":4.2}`: from
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
 //!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
 //!   with a `reason` if the window did not present or GPU completion could not be measured.
 //!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
-//!   An input of `{"kind":"leave"}` simulates the pointer leaving the window.
+//!   An input of `{"kind":"leave"}` simulates the pointer leaving the window. An input of
+//!   `{"kind":"filedrop","x":10,"y":20,"paths":["C:/tmp/a.txt"]}` simulates an OS file
+//!   drag entering, moving over and dropping at that point.
 //!   With `"diagnostics":true`, this acknowledgement also includes native hit, hover and focus state
 //!   before and after dispatch, sampled without another layout.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
@@ -20,9 +23,12 @@
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
 //!   is held. `commits` counts applied commits. `commitToPresentMs` measures the first
 //!   tracked submission drawn after the latest commit, or null until presented.
-//!   Read once before input to start tracking. No layout or draw is requested.
+//!   Read once before input to start tracking. No layout or draw is requested. Includes the
+//!   native `window` metrics: `scaleFactor`, logical viewport size, rounded device size and
+//!   window bounds. Input/screenshot diagnostics carry the same `window` object.
 //! - `{"id":5,"cmd":"startup"}` reads native startup milestones. Set `GPUIJS_BENCH_STARTUP`
 //!   to an empty value to time the first frame, or to an element ID to also time its first frame.
+//!   Includes the same native `window` metrics.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.
@@ -40,7 +46,7 @@ use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    App, EntityInputHandler, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
@@ -136,6 +142,12 @@ pub enum Input {
         y: f32,
         dx: f32,
         dy: f32,
+    },
+    /// An OS file drag entering, moving over and dropping at `(x, y)`.
+    FileDrop {
+        x: f32,
+        y: f32,
+        paths: Vec<PathBuf>,
     },
     /// One key typed: its key-down, its text into the focused field when printable, then
     /// its key-up — a physical tap, as a person presses and releases.
@@ -431,6 +443,25 @@ pub fn inject(
                     modifiers,
                     click_count: 1,
                 }),
+                cx,
+            );
+        }
+        Input::FileDrop { x, y, ref paths } => {
+            let position = point(px(x), px(y));
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths::new(paths.iter().cloned()),
+                }),
+                cx,
+            );
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+                cx,
+            );
+            start = Instant::now();
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Submit { position }),
                 cx,
             );
         }

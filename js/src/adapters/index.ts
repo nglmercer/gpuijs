@@ -129,7 +129,7 @@ function open(windowOptions: WindowOptions = {}, id = 1) {
   state.preWindowFrames.length = 0;
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "tray", "popup", "dialog", "notification", "clipboard", "protocol"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "tray", "popup", "dialog", "notification", "clipboard", "protocol", "singleinstance"]);
 
 function toHost(msg: AppFrame) {
   // Shell calls do not open a window: after the last one closes, `app.quit()` must not recreate one.

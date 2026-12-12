@@ -87,14 +87,14 @@ await withWindow(window, async () => {
         bench.close();
       }
     } };
-    const surfaces: Probe[] = process.platform === "linux" && process.env.GPUIJS_BENCH_SOCKET
+    const surfaces: Probe[] = (process.platform === "linux" || process.platform === "win32") && process.env.GPUIJS_BENCH_SOCKET
       ? renderSurfaceProbes(runtime, {
         cmd: async (message, timeoutMs) => {
           const client = await Bench.connect(process.env.GPUIJS_BENCH_SOCKET!, window.id);
           try { return await client.cmd(message, timeoutMs); }
           finally { client.close(); }
         },
-      }, join(dirname(process.env.GPUIJS_BENCH_SOCKET), "compatibility-surface.png"))
+      }, process.env.GPUIJS_COMPAT_SURFACE ?? join(dirname(process.env.GPUIJS_BENCH_SOCKET), "compatibility-surface.png"))
       : [];
     const report = await lab.run({
       extraProbes: [...surfaces, startup, resize, { name: "CSS · CSS.supports works before the first window", run() {

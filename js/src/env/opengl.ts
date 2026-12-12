@@ -1,5 +1,5 @@
-import { FFIType, dlopen, type FFIFunction, type FFITypeToArgsType, type FFITypeToReturnsType } from "bun:ffi";
-import { createNativeContext, MAC_OPENGL, type NativeContext } from "./opengl/platform.ts";
+import { CFunction, FFIType, dlopen, type FFIFunction, type FFITypeToArgsType, type FFITypeToReturnsType } from "bun:ffi";
+import { createNativeContext, MAC_OPENGL, windowsGLFunction, type NativeContext } from "./opengl/platform.ts";
 
 // Arguments and result: u u32, i i32, f f32, d f64, b u8 (GLboolean), p pointer, l i64, q u64.
 const SIGNATURES = `
@@ -64,10 +64,28 @@ type OpenGL = {
     Signature<Entry extends `${string} ${infer Shape}` ? Shape : "">;
 };
 
+function windowsOpenGL(symbols: Record<string, FFIFunction>): OpenGL {
+  const resolved: Record<string, (...args: any[]) => any> = {};
+  const out: Record<string, unknown> = {};
+  for (const [name, definition] of Object.entries(symbols)) {
+    out[name] = (...args: unknown[]) => {
+      let fn = resolved[name];
+      if (!fn) {
+        const procedure = windowsGLFunction(name);
+        if (!procedure) throw new Error(`gpuijs: the Windows OpenGL driver does not export ${name}`);
+        fn = CFunction({ ...definition, ptr: procedure }) as unknown as (...args: any[]) => any;
+        resolved[name] = fn;
+      }
+      return fn(...args);
+    };
+  }
+  return out as OpenGL;
+}
+
 let lib: OpenGL | undefined;
 export function gl(): OpenGL {
   if (lib) return lib;
-  if (process.platform !== "darwin" && process.platform !== "linux") {
+  if (process.platform !== "darwin" && process.platform !== "linux" && process.platform !== "win32") {
     throw new Error(`gpuijs: WebGL is not available on ${process.platform}`);
   }
   const symbols: Record<string, FFIFunction> = {};
@@ -76,6 +94,9 @@ export function gl(): OpenGL {
     const [args, ret] = sig.split(":");
     symbols[name] = { args: [...(args ?? "")].map((c) => TYPES[c as Letter]), returns: ret ? TYPES[ret as Letter] : FFIType.void };
   }
+  // Windows resolves modern GL lazily through WGL after a context is current;
+  // the other platforms export the whole desktop ABI from their GL library.
+  if (process.platform === "win32") return (lib = windowsOpenGL(symbols));
   // The callable types and the dlopen descriptors both come from SIGNATURES.
   const libraries = process.platform === "darwin" ? [MAC_OPENGL] : ["libOpenGL.so.0", "libGL.so.1"];
   const errors = [];

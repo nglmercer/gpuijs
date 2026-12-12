@@ -151,22 +151,21 @@ fn format_to_type(item_format: u32) -> &'static ClipboardFormatType {
     FORMATS_MAP.get(&item_format).unwrap()
 }
 
-// Currently, we only write the first item.
 fn write_to_clipboard_inner(item: ClipboardItem) -> Result<()> {
     unsafe {
         EmptyClipboard()?;
     }
-    match item.entries().first() {
-        Some(entry) => match entry {
+    // gpuijs patch: publish every representation a browser-style clipboard item
+    // carries (for example text/plain beside image/png), instead of dropping all
+    // but the first entry.
+    for entry in item.entries() {
+        match entry {
             ClipboardEntry::String(string) => {
                 write_string_to_clipboard(string)?;
             }
             ClipboardEntry::Image(image) => {
                 write_image_to_clipboard(image)?;
             }
-        },
-        None => {
-            // Writing an empty list of entries just clears the clipboard.
         }
     }
     Ok(())
@@ -213,9 +212,9 @@ fn write_image_to_clipboard(item: &Image) -> Result<()> {
             set_data_to_clipboard(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
         ImageFormat::Png => {
+            // gpuijs patch: PNG bytes are already in the interchange format; decoding
+            // and re-encoding them can change byte length/metadata and wastes CPU.
             set_data_to_clipboard(item.bytes(), *CLIPBOARD_PNG_FORMAT)?;
-            let png_bytes = convert_image_to_png_format(item.bytes(), ImageFormat::Png)?;
-            set_data_to_clipboard(&png_bytes, *CLIPBOARD_PNG_FORMAT)?;
         }
         ImageFormat::Jpeg => {
             set_data_to_clipboard(item.bytes(), *CLIPBOARD_JPG_FORMAT)?;
@@ -244,7 +243,7 @@ fn convert_image_to_png_format(bytes: &[u8], image_format: ImageFormat) -> Resul
     Ok(output_buf)
 }
 
-// Here, we enumerate all formats on the clipboard and find the first one that we can process.
+// Here, we enumerate all formats on the clipboard and collect the ones that we can process.
 // The reason we don't use `GetPriorityClipboardFormat` is that it sometimes returns the
 // wrong format.
 // For instance, when copying a JPEG image from  Microsoft Word, there may be several formats
@@ -256,16 +255,20 @@ where
 {
     let count = unsafe { CountClipboardFormats() };
     let mut clipboard_format = 0;
+    // gpuijs patch: keep every supported representation instead of discarding the
+    // rest of a multi-format clipboard item.
+    let mut entries = Vec::new();
     for _ in 0..count {
         clipboard_format = unsafe { EnumClipboardFormats(clipboard_format) };
         let Some(item_format) = FORMATS_SET.get(&clipboard_format) else {
             continue;
         };
         if let Some(entry) = f(*item_format) {
-            return Some(ClipboardItem {
-                entries: vec![entry],
-            });
+            entries.push(entry);
         }
+    }
+    if !entries.is_empty() {
+        return Some(ClipboardItem { entries });
     }
     // log the formats that we don't support yet.
     {

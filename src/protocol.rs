@@ -89,6 +89,10 @@ pub enum Msg {
         req: u64,
         #[serde(default)]
         rect: Option<serde_json::Value>,
+        #[serde(default)]
+        viewport: Option<serde_json::Value>,
+        #[serde(default, rename = "devicePixelRatio")]
+        device_pixel_ratio: Option<f32>,
     },
     /// `new Window(options)`: always JS's first message; the window opens with these.
     Window {

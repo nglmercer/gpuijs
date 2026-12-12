@@ -73,7 +73,8 @@ export type NativeCall =
       icon?: string; tag?: string; silent?: boolean; appName?: string }
   | { t: "protocol"; op: string; req: number; scheme?: string; path?: string | null;
       args?: readonly string[]; appName?: string }
-  | { t: "clipboard"; op: string; req: number; text?: string | null };
+  | { t: "singleinstance"; req: number; key: string; args: readonly string[]; cwd: string }
+  | { t: "clipboard"; op: string; req: number; text?: string | null; imageType?: string; image?: string };
 
 export type AppFrame = { window?: number } & (
   | { t: "commit"; ops: readonly CommitOp[] }
@@ -88,7 +89,7 @@ export type AppFrame = { window?: number } & (
   | { t: "settled" | "frame" | "layoutsettled" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
-  | { t: "bench"; req: number; rect?: JsonValue }
+  | { t: "bench"; req: number; rect?: JsonValue; viewport?: JsonValue; devicePixelRatio?: number }
   | { t: "window"; options?: WindowOptions }
   | { t: "media"; id: NodeId; op: "play" | "pause" | "seek" | "volume" | "rate"; value?: number }
   | { t: "selection"; host?: NodeId | null; caret?: readonly [node: NodeId, offset: number] | null;

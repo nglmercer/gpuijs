@@ -2455,6 +2455,7 @@ name = "gpuijs"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64",
  "core-foundation 0.10.0",
  "core-video",
  "cssparser",

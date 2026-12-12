@@ -268,10 +268,33 @@ test("clipboard writes and reads text through the host; items keep an HTML form 
   await expect(failed).rejects.toMatchObject({ name: "NotAllowedError", message: "denied" });
 });
 
+test("clipboard image representations write and read through the host", async () => {
+  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
+  const writing = clipboard.write([imageOnly]);
+  await tick();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", imageType: "image/png", image: "cG5n", window: 0 });
+  expect((sent.at(-1) as { text?: string }).text).toBeUndefined();
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
+  await writing;
+
+  const reading = clipboard.read();
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: null, imageType: "image/png", image: "cG5n" });
+  const [back] = await reading;
+  expect(back.types).toEqual(["image/png"]);
+  expect(await (await back.getType("image/png")).text()).toBe("png");
+
+  const mixed = new ClipboardItem({ "text/plain": "caption", "image/png": new Blob(["png"], { type: "image/png" }) });
+  const mixedWrite = clipboard.write([mixed]);
+  await tick();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "caption", imageType: "image/png", image: "cG5n", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
+  await mixedWrite;
+});
+
 test("clipboard.write with only unsupported types rejects without touching the clipboard; a refused host write rejects too", async () => {
   const writesBefore = sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length;
-  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
-  await expect(clipboard.write([imageOnly])).rejects.toMatchObject({ name: "NotAllowedError" });
+  const unsupported = new ClipboardItem({ "application/pdf": new Blob(["pdf"], { type: "application/pdf" }) });
+  await expect(clipboard.write([unsupported])).rejects.toMatchObject({ name: "NotAllowedError" });
   expect(sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length).toBe(writesBefore);
 
   // The host answering `error` (e.g. a dropped Wayland write) makes the write reject.
@@ -293,6 +316,42 @@ test("setAsDefaultProtocolClient asks the host to register and resolves from its
   expect(sent.at(-1)).toMatchObject({ t: "protocol", scheme: "myapp", path: "/opt/fixture", args: ["--flag"] });
   hostEvent({ t: "event", type: "protocol", req: requestId(sent.at(-1)), ok: false, error: "no xdg-mime" });
   await expect(refused).resolves.toBe(false);
+});
+
+test("requestSingleInstanceLock asks the host and resolves from its answer", async () => {
+  const locking = app.requestSingleInstanceLock("fixture-key");
+  expect(sent.at(-1)).toMatchObject({
+    t: "singleinstance",
+    key: "fixture-key",
+    cwd: process.cwd(),
+    window: 0,
+  });
+  expect(requireFrame(sent.at(-1), "singleinstance").args.length).toBeGreaterThan(0);
+  hostEvent({ t: "event", type: "single-instance", req: requestId(sent.at(-1)), ok: true });
+  await expect(locking).resolves.toBe(true);
+
+  const refused = app.requestSingleInstanceLock("fixture-key");
+  hostEvent({ t: "event", type: "single-instance", req: requestId(sent.at(-1)), ok: false });
+  await expect(refused).resolves.toBe(false);
+});
+
+test("second-instance emits Electron's arguments and forwards URL arguments to open-url", () => {
+  const instances: unknown[] = [];
+  const urls: unknown[] = [];
+  const second = (_event: unknown, args: string[], cwd: string) => instances.push([args, cwd]);
+  const openUrl = (_event: unknown, url: string) => urls.push(url);
+  app.on("second-instance", second);
+  app.on("open-url", openUrl);
+  hostEvent({
+    t: "event",
+    type: "second-instance",
+    args: ["bun", "app.js", "myapp://forwarded", "--flag"],
+    cwd: "C:\\work",
+  });
+  expect(instances).toEqual([[["bun", "app.js", "myapp://forwarded", "--flag"], "C:\\work"]]);
+  expect(urls).toEqual(["myapp://forwarded"]);
+  app.off("second-instance", second);
+  app.off("open-url", openUrl);
 });
 
 test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {

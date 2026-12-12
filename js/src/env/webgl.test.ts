@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
 
-// Native tests need the platform OpenGL implementation (CGL or system EGL).
-// Missing libraries on a supported platform are a failure unless explicitly opted out.
-const glTest = (process.platform === "darwin" || process.platform === "linux")
+// Native tests need the platform OpenGL implementation (CGL, system EGL or WGL).
+// Missing libraries on macOS/Linux are a failure unless explicitly opted out. Windows
+// drivers vary by machine, so those tests run when GPUIJS_NATIVE_WEBGL=1 or when
+// GPUIJS_OPENGL names a driver such as a Mesa opengl32.dll.
+const windowsEnabled = process.platform === "win32"
+  && (process.env.GPUIJS_NATIVE_WEBGL === "1" || Boolean(process.env.GPUIJS_OPENGL));
+const glTest = (process.platform === "darwin" || process.platform === "linux" || windowsEnabled)
   && process.env.GPUIJS_SKIP_NATIVE_WEBGL !== "1" ? test : test.skip;
 import { createWebGLContext, translateShader, type GLCanvas, type WebGLProgram, type WebGLRenderingContext, type WebGL2RenderingContext } from "./webgl.ts";
 

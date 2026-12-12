@@ -747,6 +747,21 @@ export const app = Object.assign(new EventEmitter(), {
     });
     return result?.ok === true;
   },
+  // Electron answers synchronously. gpuijs's host owns the cross-process lock,
+  // so this Promise form is the honest equivalent; awaiting it before opening a
+  // window preserves Electron's usual control flow. `key` overrides the lock
+  // identity for tests or independent components; the default is scoped to the
+  // app's user-data identity, like Electron's userData-scoped lock.
+  requestSingleInstanceLock: async (key?: string) => {
+    const result = await request({
+      t: "singleinstance",
+      key: String(key ?? `${appName()}:${app.getPath("userData")}`),
+      args: process.argv.map(String),
+      cwd: process.cwd(),
+      window: 0,
+    });
+    return result?.ok === true;
+  },
   quit: () => sendApp("quit"),
   hide: () => sendApp("hide"),
   show: () => sendApp("show"),
@@ -821,8 +836,9 @@ export const app = Object.assign(new EventEmitter(), {
 // the host's startup argv (a desktop launch — or `gpuijs dev <app> <url>` —
 // puts the URL in this process's argv; the host forwards it), and `open-url`
 // host events (macOS LaunchServices, via gpui's `on_open_urls`).
-// There is no single-instance forwarding: a second launch is a second
-// process, so the argv path is this process's own startup arguments only.
+// With `app.requestSingleInstanceLock`, a second Windows launch forwards its
+// argv through the first instance as `second-instance`; URL-looking arguments
+// also flow through the same queued `open-url` delivery below.
 // URLs arriving before any `open-url` listener exists are queued and flushed
 // to the first listener, so module-load registration order cannot lose the
 // URL an app was launched with.
@@ -1061,13 +1077,15 @@ function notificationEvent({ nid, name, ...extra }: Record<string, unknown>) {
 
 // --- clipboard (`navigator.clipboard`)
 
-// Plain text rides the host's clipboard (src/native.rs, the same gpui clipboard the text
-// fields use). An item's HTML form is remembered here — as editing.ts remembers a copy's
-// HTML — and rides along while the system text is still the one this app wrote; other
-// apps see plain text only, since that clipboard carries no HTML format.
+// Plain text and image representations ride the host's clipboard (src/native.rs, the
+// same gpui clipboard the text fields use). An item's HTML form is remembered here —
+// as editing.ts remembers a copy's HTML — and rides along while the system text is
+// still the one this app wrote; other apps see plain text only, since that clipboard
+// carries no HTML format.
 let richCopy: { plain: string; html: string } | null = null;
 const clipboardError = (message: string, name = "NotAllowedError") => Object.assign(new Error(message), { name });
 const asText = async (value: unknown) => (typeof value === "string" ? value : value instanceof Blob ? await value.text() : String(value));
+const asBytes = async (value: unknown) => value instanceof Blob ? Buffer.from(await value.arrayBuffer()) : Buffer.from(String(value));
 
 interface ClipboardRepresentation {
   readonly types?: readonly string[];
@@ -1092,9 +1110,14 @@ export class ClipboardItem implements ClipboardRepresentation {
   }
 }
 
-async function clipboardWrite(text: string) {
-  const { error } = await request({ t: "clipboard", op: "write", text, window: 0 });
+async function clipboardWrite(text: string | undefined, image?: { type: string; base64: string }) {
+  const { error } = await request({ t: "clipboard", op: "write", text, imageType: image?.type, image: image?.base64, window: 0 });
   if (error) throw clipboardError(error);
+}
+async function clipboardRead() {
+  const reply = await request({ t: "clipboard", op: "read", window: 0 });
+  if (reply.error) throw clipboardError(reply.error);
+  return reply;
 }
 
 export const clipboard = {
@@ -1103,29 +1126,33 @@ export const clipboard = {
     richCopy = null;
   },
   async readText() {
-    const { text, error } = await request({ t: "clipboard", op: "read", window: 0 });
-    if (error) throw clipboardError(error);
+    const { text } = await clipboardRead();
     return text ?? "";
   },
   async write(items: readonly ClipboardRepresentation[]) {
     const [item] = items ?? [];
     if (!item || typeof item.getType !== "function") throw new TypeError("clipboard.write needs a ClipboardItem");
     const types = (item.types ?? []).map((type) => String(type).toLowerCase());
-    // An item with neither supported text form must not erase the clipboard with
+    const imageType = types.find((type) => type.startsWith("image/"));
+    // An item with no supported representation must not erase the clipboard with
     // an empty write: reject before touching it, as a browser does.
-    if (!types.includes("text/plain") && !types.includes("text/html")) {
-      throw clipboardError("clipboard.write: item has no text/plain or text/html representation");
+    if (!types.includes("text/plain") && !types.includes("text/html") && !imageType) {
+      throw clipboardError("clipboard.write: item has no text or image representation");
     }
     const html = types.includes("text/html") ? await asText(await item.getType("text/html")) : null;
     // shortcut: an HTML-only item writes its tags stripped as the plain form.
-    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
-    await clipboardWrite(plain);
-    richCopy = html == null ? null : { plain, html };
+    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : html != null ? html.replace(/<[^>]*>/g, "") : undefined;
+    const image = imageType ? { type: imageType, base64: (await asBytes(await item.getType(imageType))).toString("base64") } : undefined;
+    await clipboardWrite(plain, image);
+    richCopy = html != null && plain != null ? { plain, html } : null;
   },
   async read() {
-    const text = await clipboard.readText();
-    const data: Record<string, string> = { "text/plain": text };
-    if (richCopy?.plain === text) data["text/html"] = richCopy.html;
+    const { text, imageType, image } = await clipboardRead();
+    const data: Record<string, string | Blob> = {};
+    if (text != null) data["text/plain"] = text;
+    if (imageType && image) data[imageType] = new Blob([Buffer.from(image, "base64")], { type: imageType });
+    if (richCopy && richCopy.plain === text) data["text/html"] = richCopy.html;
+    if (!Object.keys(data).length) data["text/plain"] = "";
     return [new ClipboardItem(data)];
   },
 };
@@ -1138,6 +1165,8 @@ type WithoutReq<T> = T extends unknown ? Omit<T, "req"> : never;
 interface ShellReply {
   error?: string;
   text?: string | null;
+  imageType?: string;
+  image?: string;
   ok?: boolean;
   nativeId?: number | string | null;
   canceled?: boolean;
@@ -1178,6 +1207,7 @@ export function hostEvent(msg: ShellEvent) {
     case "menu-closed":
     case "clipboard":
     case "protocol":
+    case "single-instance":
     case "dialog": {
       // The host stamps every event with its window; it is not part of these answers.
       const { t, id, type, req, window: _window, ...result } = msg;
@@ -1201,6 +1231,13 @@ export function hostEvent(msg: ShellEvent) {
       } else {
         notificationEvent(rest);
       }
+      return true;
+    }
+    case "second-instance": {
+      const args = Array.isArray(msg.args) ? msg.args.map(String) : [];
+      const cwd = typeof msg.cwd === "string" ? msg.cwd : "";
+      app.emit("second-instance", { preventDefault() {} }, args, cwd);
+      for (const url of argvUrls(args)) deliverUrl(url);
       return true;
     }
     case "open-url":

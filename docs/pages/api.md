@@ -319,6 +319,8 @@ The global `Notification` is the same class (see [Browser environment](environme
 
 ```ts
 app.setAsDefaultProtocolClient(scheme: string, path?: string, args?: string[]): Promise<boolean>
+app.requestSingleInstanceLock(key?: string): Promise<boolean>
+app.on("second-instance", (event: { preventDefault(): void }, argv: string[], workingDirectory: string) => void)
 app.on("open-url", (event: { preventDefault(): void }, url: string) => void)
 ```
 
@@ -339,9 +341,13 @@ Claims a URL scheme (`my-app://…`) for the app and hears the URLs that arrive 
 
 URLs that arrive before the first `open-url` listener is registered are buffered — host-side on the bridge until JS connects, then JS-side — and flushed to that listener, so a startup handler cannot miss the URL the app was launched with. Check the scheme yourself (`url.startsWith("myapp://")`): with no registration filtering, any URL-shaped launch argument is delivered.
 
+**Single-instance forwarding (Windows).** `await app.requestSingleInstanceLock()` opts in before opening the first window. The first process resolves `true`; a later process with the same lock identity forwards its full argv and working directory to the first process and resolves `false`, at which point the app should call `app.quit()` and avoid opening windows. The running instance receives Electron-shaped `second-instance` `(event, argv, workingDirectory)`, and URL-looking entries in that argv also go through `open-url`. The optional `key` overrides the default lock identity (the app name plus its user-data path) for tests or independent components.
+
+Electron's API is synchronous because Chromium owns the lock before the app runs. gpuijs's native host owns the local mutex and forwarding pipe, so the result is necessarily a Promise. On platforms other than Windows the request currently resolves `false`; macOS already routes URL opens to the running bundle through LaunchServices when installed, while Linux forwarding still needs a desktop-appropriate lock design.
+
 **Honest limits.**
 
-- **There is no single-instance lock.** Nothing forwards a deep link to a running instance, and there is no `requestSingleInstanceLock()`/`second-instance`: clicking a link while the app runs starts a *second* process with its own window. Both instances run until closed. (This is the startup-argv v1 Electron's pattern needs a lock for; gpuijs has none to build on.)
+- **Single-instance forwarding is implemented on Windows only.** On Linux it is not yet implemented; clicking a link while the app runs starts a second process with its own window unless the app uses another locking mechanism.
 - **Linux dev mode** registers absolute paths (the Bun and CLI scripts, the app directory, or the host and `.gpuijs/app.js`) as they were when registration ran. Moving the checkout or the app, or rebuilding into a different path, breaks the entry until the app registers again — apps register on startup, so launching the moved app once repairs its schemes. Entries written by earlier versions (`<app-name>.desktop`, without the launch hash) are likewise left behind: re-registering from the moved or updated app creates the new entry and makes it the scheme's default, and the schemes an app registers on every startup are repaired that way.
 - **Only gpuijs's own launch settings are reproduced on Linux.** The CLI-routed relaunch re-derives the bundle settings, and both routes carry the `GPUIJS_*` variables listed above, but arbitrary terminal environment the original launch happened to have (`ROUTE=…`, API keys, an altered `PATH` the app itself relies on) is *not* captured into the desktop entry — a desktop launch gets the session's environment. Apps that need such a setting at deep-link launch should set it in the session environment or read it from their own files.
 - **macOS cold links need the listener registered at startup.** Delivery is buffered on both sides of the bridge, and registering the listener also connects it, but an app that opens its first window only inside `open-url` must register that listener promptly at startup (as Electron apps do) — before awaiting slow work — for a just-launched click to reach it. An URL delivered before gpui has installed its `on_open_urls` handler is whatever AppKit queues for a launching app; gpuijs cannot deliver what the platform drops before the handler exists. This ordering is by construction on Linux; on macOS it is exercised only by the buffered design, not by a test on that platform.

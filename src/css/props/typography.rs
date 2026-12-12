@@ -110,6 +110,8 @@ impl Builder<'_> {
                     GenericFontFamily::Monospace | GenericFontFamily::UIMonospace => {
                         if cfg!(target_os = "linux") {
                             "DejaVu Sans Mono".into()
+                        } else if cfg!(windows) {
+                            "Consolas".into()
                         } else {
                             "Menlo".into()
                         }

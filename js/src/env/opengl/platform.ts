@@ -1,6 +1,6 @@
 // The WebGL shim translates shaders to desktop GLSL, so Linux uses desktop OpenGL
 // through EGL (not the EGL OpenGL ES API). The GPUI window is in a different process.
-import { CString, dlopen, type Pointer } from "bun:ffi";
+import { CFunction, CString, FFIType, dlopen, ptr, type Pointer } from "bun:ffi";
 
 export const MAC_OPENGL = "/System/Library/Frameworks/OpenGL.framework/OpenGL";
 
@@ -169,8 +169,181 @@ function createEGL(): NativeContext {
   };
 }
 
+// Windows has no EGL desktop-OpenGL implementation in the base OS, so the shim
+// uses WGL. opengl32.dll exports only the OpenGL 1.1 calls directly; opengl.ts
+// resolves modern entry points through `windowsGLFunction`, which first asks
+// `wglGetProcAddress` and then falls back to the DLL exports.
+const WGL = {
+  CONTEXT_MAJOR_VERSION: 0x2091,
+  CONTEXT_MINOR_VERSION: 0x2092,
+  CONTEXT_PROFILE_MASK: 0x9126,
+  CONTEXT_CORE_PROFILE_BIT: 0x0001,
+  DRAW_TO_WINDOW: 0x0004,
+  SUPPORT_OPENGL: 0x0020,
+  DOUBLE_BUFFER: 0x0001,
+  RGBA: 0,
+  WS_POPUP: 0x80000000,
+} as const;
+
+function wide(value: string) {
+  const out = Buffer.alloc((value.length + 1) * 2);
+  out.write(`${value}\0`, 0, "utf16le");
+  return out;
+}
+
+function ascii(value: string) {
+  return Buffer.concat([Buffer.from(value, "ascii"), Buffer.alloc(1)]);
+}
+
+function openWGL() {
+  const library = process.env.GPUIJS_OPENGL || "opengl32.dll";
+  const gl = dlopen(library, {
+    wglCreateContext: { args: ["ptr"], returns: "ptr" },
+    wglMakeCurrent: { args: ["ptr", "ptr"], returns: "u32" },
+    wglDeleteContext: { args: ["ptr"], returns: "u32" },
+    wglGetProcAddress: { args: ["ptr"], returns: "ptr" },
+    wglGetCurrentContext: { args: [], returns: "ptr" },
+  }).symbols;
+  const user32 = dlopen("user32.dll", {
+    CreateWindowExW: { args: ["u32", "ptr", "ptr", "u32", "i32", "i32", "i32", "i32", "ptr", "ptr", "ptr", "ptr"], returns: "ptr" },
+    GetDC: { args: ["ptr"], returns: "ptr" },
+    ReleaseDC: { args: ["ptr", "ptr"], returns: "i32" },
+    DestroyWindow: { args: ["ptr"], returns: "u32" },
+  }).symbols;
+  const gdi32 = dlopen("gdi32.dll", {
+    ChoosePixelFormat: { args: ["ptr", "ptr"], returns: "i32" },
+    SetPixelFormat: { args: ["ptr", "i32", "ptr"], returns: "u32" },
+  }).symbols;
+  const kernel32 = dlopen("kernel32.dll", {
+    LoadLibraryExW: { args: ["ptr", "ptr", "u32"], returns: "ptr" },
+    GetProcAddress: { args: ["ptr", "ptr"], returns: "ptr" },
+  }).symbols;
+  const libraryName = wide(library);
+  // LOAD_WITH_ALTERED_SEARCH_PATH lets a driver directory provide dependencies
+  // such as Mesa's libgallium_wgl.dll when GPUIJS_OPENGL is an absolute path.
+  const module = kernel32.LoadLibraryExW(ptr(libraryName), null, 0x8);
+  return { gl, user32, gdi32, kernel32, module };
+}
+
+type WGLApi = ReturnType<typeof openWGL>;
+let wgl: WGLApi | undefined;
+
+function wglApi() {
+  return (wgl ??= openWGL());
+}
+
+function validProcedure(procedure: Pointer | bigint | null) {
+  // wglGetProcAddress documents NULL, 1, 2, 3 and -1 as failure values.
+  return procedure != null && Number(procedure) > 0xffff;
+}
+
+/** Resolve a WGL/OpenGL procedure on Windows; null when the driver lacks it. */
+export function windowsGLFunction(name: string): Pointer | bigint | null {
+  const api = wglApi();
+  const symbol = ascii(name);
+  let procedure = api.gl.wglGetProcAddress(ptr(symbol));
+  if (!validProcedure(procedure) && api.module) {
+    procedure = api.kernel32.GetProcAddress(api.module, ptr(symbol));
+  }
+  return validProcedure(procedure) ? procedure : null;
+}
+
+function pixelFormatDescriptor() {
+  const descriptor = Buffer.alloc(40);
+  descriptor.writeUInt16LE(40, 0);
+  descriptor.writeUInt16LE(1, 2);
+  descriptor.writeUInt32LE(WGL.DRAW_TO_WINDOW | WGL.SUPPORT_OPENGL | WGL.DOUBLE_BUFFER, 4);
+  descriptor.writeUInt8(WGL.RGBA, 8);
+  descriptor.writeUInt8(32, 9);
+  descriptor.writeUInt8(24, 24);
+  descriptor.writeUInt8(8, 25);
+  return descriptor;
+}
+
+function createWGL(): NativeContext {
+  const api = wglApi();
+  const className = wide("STATIC");
+  const title = wide("gpuijs-webgl");
+  const hwnd = api.user32.CreateWindowExW(
+    0,
+    ptr(className),
+    ptr(title),
+    WGL.WS_POPUP,
+    0,
+    0,
+    16,
+    16,
+    null,
+    null,
+    null,
+    null,
+  );
+  if (!hwnd) throw new Error("gpuijs: creating the hidden WebGL window failed");
+  const dc = api.user32.GetDC(hwnd);
+  if (!dc) {
+    api.user32.DestroyWindow(hwnd);
+    throw new Error("gpuijs: acquiring the hidden WebGL device context failed");
+  }
+
+  let bootstrap: Pointer | null = null;
+  let context: Pointer | null = null;
+  const destroyWindow = () => {
+    api.user32.ReleaseDC(hwnd, dc);
+    api.user32.DestroyWindow(hwnd);
+  };
+  try {
+    const descriptor = pixelFormatDescriptor();
+    const format = api.gdi32.ChoosePixelFormat(dc, ptr(descriptor));
+    if (!format || !api.gdi32.SetPixelFormat(dc, format, ptr(descriptor))) {
+      throw new Error("gpuijs: no OpenGL pixel format for WebGL");
+    }
+    bootstrap = api.gl.wglCreateContext(dc) as Pointer | null;
+    if (!bootstrap) throw new Error("gpuijs: creating the bootstrap WGL context failed");
+    if (!api.gl.wglMakeCurrent(dc, bootstrap)) throw new Error("gpuijs: making the bootstrap WGL context current failed");
+
+    const createAttribsPointer = windowsGLFunction("wglCreateContextAttribsARB");
+    if (!createAttribsPointer) throw new Error("gpuijs: the OpenGL driver does not support WGL_ARB_create_context");
+    const createAttribs = CFunction({
+      ptr: createAttribsPointer,
+      args: [FFIType.ptr, FFIType.ptr, FFIType.ptr],
+      returns: FFIType.ptr,
+    });
+    const attributes = new Int32Array([
+      WGL.CONTEXT_MAJOR_VERSION, 4,
+      WGL.CONTEXT_MINOR_VERSION, 1,
+      WGL.CONTEXT_PROFILE_MASK, WGL.CONTEXT_CORE_PROFILE_BIT,
+      0,
+    ]);
+    context = createAttribs(dc, null, ptr(attributes)) as Pointer | null;
+    if (!context) throw new Error("gpuijs: creating an OpenGL 4.1 core WGL context failed");
+    api.gl.wglMakeCurrent(dc, null);
+    api.gl.wglDeleteContext(bootstrap);
+    bootstrap = null;
+  } catch (error) {
+    api.gl.wglMakeCurrent(dc, null);
+    if (context) api.gl.wglDeleteContext(context);
+    if (bootstrap) api.gl.wglDeleteContext(bootstrap);
+    destroyWindow();
+    throw error;
+  }
+
+  return {
+    makeCurrent() {
+      if (api.gl.wglGetCurrentContext() === context) return;
+      if (!api.gl.wglMakeCurrent(dc, context)) throw new Error("gpuijs: making the WGL context current failed");
+    },
+    destroy() {
+      if (api.gl.wglGetCurrentContext() === context) api.gl.wglMakeCurrent(dc, null);
+      if (context) api.gl.wglDeleteContext(context);
+      context = null;
+      destroyWindow();
+    },
+  };
+}
+
 export function createNativeContext(): NativeContext {
   if (process.platform === "darwin") return createCGL();
   if (process.platform === "linux") return createEGL();
+  if (process.platform === "win32") return createWGL();
   throw new Error(`gpuijs: WebGL is not available on ${process.platform}`);
 }
