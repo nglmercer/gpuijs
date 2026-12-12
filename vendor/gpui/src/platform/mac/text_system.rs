@@ -542,6 +542,8 @@ impl MacTextSystemState {
                     id: GlyphId(glyph_id as u32),
                     position: point(position.x as f32, position.y as f32).map(px),
                     index: ix_converter.utf8_ix,
+                    advance: None,
+                    is_rtl: false,
                     is_emoji: self.is_emoji(font_id),
                 });
             }

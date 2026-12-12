@@ -163,8 +163,45 @@ impl WrappedLine {
                     _ => run.glyphs.len(),
                 };
                 run.glyphs.get(from..to).into_iter().flatten()
-            });
-        let mut glyphs = row_glyphs.peekable();
+            })
+            .collect::<Vec<_>>();
+        let has_rtl = row_glyphs.iter().any(|glyph| glyph.is_rtl);
+
+        if has_rtl {
+            let mut glyphs = row_glyphs;
+            glyphs.sort_by(|a, b| f32::from(a.position.x).total_cmp(&f32::from(b.position.x)));
+            glyphs.dedup_by_key(|glyph| glyph.index);
+            for (glyph_ix, glyph) in glyphs.iter().enumerate() {
+                let left = glyph.position.x;
+                let right = glyph.advance.map(|advance| left + advance).unwrap_or_else(|| {
+                    glyphs
+                        .get(glyph_ix + 1)
+                        .map_or(right, |next| next.position.x)
+                });
+                if x <= right || glyph_ix + 1 == glyphs.len() {
+                    let logical_end = layout
+                        .runs
+                        .iter()
+                        .flat_map(|run| &run.glyphs)
+                        .map(|g| g.index)
+                        .filter(|&index| index > glyph.index)
+                        .min()
+                        .unwrap_or(layout.len);
+                    let left_half = x - left <= right - x;
+                    return Some((
+                        if left_half == glyph.is_rtl {
+                            logical_end
+                        } else {
+                            glyph.index
+                        },
+                        distance,
+                    ));
+                }
+            }
+            return None;
+        }
+
+        let mut glyphs = row_glyphs.into_iter().peekable();
         let mut prior = None;
         while let Some(glyph) = glyphs.next() {
             while glyphs.peek().is_some_and(|next| next.index == glyph.index) {

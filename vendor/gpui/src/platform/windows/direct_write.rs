@@ -1480,7 +1480,7 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
     fn DrawGlyphRun(
         &self,
         clientdrawingcontext: *const ::core::ffi::c_void,
-        _baselineoriginx: f32,
+        baselineoriginx: f32,
         _baselineoriginy: f32,
         _measuringmode: DWRITE_MEASURING_MODE,
         glyphrun: *const DWRITE_GLYPH_RUN,
@@ -1524,6 +1524,8 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
         let cluster_map =
             unsafe { std::slice::from_raw_parts(desc.clusterMap, desc.stringLength as usize) };
 
+        let is_rtl = glyphrun.bidiLevel & 1 != 0;
+        let mut next_x = baselineoriginx;
         let mut cluster_analyzer = ClusterAnalyzer::new(cluster_map, glyph_count);
         let mut utf16_idx = desc.textPosition as usize;
         let mut glyph_idx = 0;
@@ -1540,16 +1542,27 @@ impl IDWriteTextRenderer_Impl for TextRenderer_Impl {
                 let is_emoji = color_font
                     && is_color_glyph(font_face, id, &context.text_system.components.factory);
                 let this_glyph_idx = glyph_idx + cluster_glyph_idx;
+                let advance = glyph_advances[this_glyph_idx];
+                let position_x = if is_rtl {
+                    // DirectWrite gives RTL runs a right-side baseline origin. Logical glyphs
+                    // advance toward the left, so the pen for this glyph is after subtracting
+                    // its own advance.
+                    next_x -= advance;
+                    next_x + glyph_offsets[this_glyph_idx].advanceOffset
+                } else {
+                    let x = next_x + glyph_offsets[this_glyph_idx].advanceOffset;
+                    next_x += advance;
+                    x
+                };
+                context.width = context.width.max(if is_rtl { baselineoriginx } else { next_x });
                 glyphs.push(ShapedGlyph {
                     id,
-                    position: point(
-                        px(context.width + glyph_offsets[this_glyph_idx].advanceOffset),
-                        px(0.0),
-                    ),
+                    position: point(px(position_x), px(0.0)),
                     index: context.index_converter.utf8_ix,
+                    advance: Some(px(advance)),
+                    is_rtl,
                     is_emoji,
                 });
-                context.width += glyph_advances[this_glyph_idx];
             }
             glyph_idx += cluster_glyph_count;
         }
