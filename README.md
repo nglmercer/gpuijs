@@ -96,7 +96,7 @@ xcrun stapler staple "My App.app"
 
 ## Ship a Windows app
 
-On Windows 10 (22H2) or Windows 11 x64, use x64 Bun. A release of `@gpuijs/core` with Windows support installs `@gpuijs/win32-x64` automatically. For an unreleased checkout use the source build above with Rust MSVC, Visual Studio C++ Build Tools and the Windows SDK.
+On Windows 10 (22H2) or Windows 11 x64/ARM64, use a matching Bun build. A release of `@gpuijs/core` with Windows support installs `@gpuijs/win32-x64` or `@gpuijs/win32-arm64` automatically. For an unreleased checkout use the source build above with Rust MSVC, Visual Studio C++ Build Tools and the Windows SDK.
 
 ```powershell
 bun js/bin/gpuijs.js build examples/vue-demo

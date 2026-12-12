@@ -45,13 +45,13 @@ The window's size, minimum size and title bar style come from `new Window(...)` 
 
 ## Windows
 
-The target is Windows 10 (22H2) and Windows 11 on x64 with Direct3D 11. Native ARM64 packages are unavailable. Use x64 Bun and keep optional dependencies enabled so the package manager installs `@gpuijs/win32-x64` with `@gpuijs/core`. Until matching releases are published, build from the checkout.
+The validated target is Windows 10 (22H2) and Windows 11 on x64 with Direct3D 11. Windows ARM64 host packages are defined for `@gpuijs/win32-arm64`, but their portable-app and runtime validation still require Windows ARM64 hardware or a suitable runner. Use a matching Bun build and keep optional dependencies enabled so the package manager installs `@gpuijs/win32-x64` or `@gpuijs/win32-arm64` with `@gpuijs/core`. Until matching releases are published, build from the checkout.
 
 `bunx gpuijs build .` produces a portable directory. Start `bin/<Name>.exe` or the top-level `<Name>.cmd` launcher. Ship that directory intact, including `Resources/app.exe`, `gpuijs.json`, compiled CSS and any native modules and public files. The build provides no installer, signing or protocol registration. Windows stores app data in `%APPDATA%\<id>`, cached files in `%LOCALAPPDATA%\<id>` and sidecar output in `%LOCALAPPDATA%\<id>\Logs\<Name>.log`.
 
 ### Build and verify the Windows package
 
-Use PowerShell 7 in a checkout with x64 Bun, npm, stable Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools and a Windows SDK. For a release build, set `GPUI_FXC_PATH` to the SDK's x64 `fxc.exe` if it is outside the search path.
+Use PowerShell 7 in a checkout with x64 Bun, npm, stable Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools and a Windows SDK. For a release build, set `GPUI_FXC_PATH` to the SDK's x64 `fxc.exe` if it is outside the search path. ARM64 cross-builds additionally need the MSVC ARM64 component, LLVM `clang` on `PATH`, and the `aarch64-pc-windows-msvc` Rust target.
 
 ```powershell
 bun install --frozen-lockfile
@@ -61,6 +61,15 @@ cargo build --locked --release --bin gpuijs
 ```
 
 The Windows CI job runs these checks. The script packs both npm tarballs into `target/windows-pack`, installs a Vue app in a temporary directory using the local tarballs and checks the packaged host against the compiled executable. It prints the app directory. The Windows platform tarball is the release artifact. Publish it at the version named in the core optional dependencies before releasing core.
+
+For the ARM64 host package, initialize the x64-to-ARM64 MSVC environment, put LLVM `clang` first on `PATH`, build the target, then run the packer in ARM64 mode:
+
+```powershell
+./scripts/build-windows-arm64.cmd
+./scripts/pack-windows.ps1 -Arch arm64
+```
+
+ARM64 mode verifies the package metadata and PE machine type and packs the host tarball. It intentionally skips portable-app runtime validation on an x64 machine because Windows x64 cannot execute the ARM64 host.
 
 In an interactive Windows desktop, change into the printed directory and run both launch paths, closing the first window before starting the second.
 

@@ -15,7 +15,7 @@ if [ "$(uname)" = "Darwin" ]; then
   done
 fi
 dirs="js"
-for plat in darwin-arm64 darwin-x64 linux-x64 win32-x64; do
+for plat in darwin-arm64 darwin-x64 linux-x64 win32-arm64 win32-x64; do
   [ -f "npm/$plat/package.json" ] || continue
   # A package only publishes from a checkout whose binary exists: stale or empty hosts never ship.
   case $plat in win32*) bin=gpuijs.exe ;; *) bin=gpuijs ;; esac

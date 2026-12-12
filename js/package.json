@@ -85,6 +85,7 @@
     "@gpuijs/darwin-arm64": "0.1.0",
     "@gpuijs/darwin-x64": "0.1.0",
     "@gpuijs/linux-x64": "0.1.0",
+    "@gpuijs/win32-arm64": "0.1.0",
     "@gpuijs/win32-x64": "0.1.0"
   }
 }
