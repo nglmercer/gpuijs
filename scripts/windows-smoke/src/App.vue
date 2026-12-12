@@ -1,7 +1,9 @@
-<script setup>
+<script setup lang="ts">
 import { Menu, Notification, Tray, app, clipboard, dialog } from "@gpuijs/core/vue"
+import type { Window as GpuWindow } from "@gpuijs/core/vue"
 import { ref } from "vue"
 
+const props = defineProps<{ win: GpuWindow }>()
 const input = ref("")
 const clicks = ref(0)
 const choice = ref("one")
@@ -46,14 +48,36 @@ app.on("open-url", (_event, url) => { report("URL: " + url) })
 
 const tray = new Tray("/tray.png")
 tray.setToolTip("GPUiJS Windows smoke")
+function showWindow() {
+  props.win.show()
+  report("Window shown")
+}
+function hideWindow() {
+  props.win.hide()
+  report("Window hidden")
+}
 tray.setContextMenu(Menu.buildFromTemplate([
+  { label: "Show", click: showWindow },
+  { label: "Hide", click: hideWindow },
   { label: "Reset counter", click: () => { clicks.value = 0 } },
   { type: "separator" },
   { label: "Quit", role: "quit" },
 ]))
-for (const name of ["ready", "unavailable", "click"]) {
-  tray.on(name, () => { report("Tray " + name) })
-}
+tray.on("click", () => {
+  props.win.show()
+  report("Tray click")
+})
+tray.on("unavailable", () => {
+  if (!props.win.isVisible()) props.win.show()
+  report("Tray unavailable")
+})
+tray.on("ready", () => { report("Tray ready") })
+props.win.on("close", (event) => {
+  if (!tray.isAvailable()) return
+  event.preventDefault()
+  props.win.hide()
+  report("Closed to tray")
+})
 
 Menu.setApplicationMenu(Menu.buildFromTemplate([
   { label: "File", submenu: [{ label: "Open", accelerator: "CmdOrCtrl+O", click: open }] },

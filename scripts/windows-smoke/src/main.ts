@@ -2,4 +2,4 @@
 import { Window, render } from "@gpuijs/core/vue"
 import App from "./App.vue"
 const win = new Window({ title: "GPUiJS Windows smoke", width: 520, height: 700 })
-render(App, win)
+render(App, { win }, win)
