@@ -59,7 +59,11 @@ export function menuBar(container: HTMLElement, choose: (item: MenuItem) => void
           choose(item);
         }
       });
-      const hint = item.submenu ? "›" : item.sublabel || item.accelerator?.replace(/CommandOrControl|CmdOrCtrl/gi, process.platform === "darwin" ? "⌘" : "Ctrl");
+      // Both the accelerator field and accelerator-format sublabels show the normalized
+      // platform form: `CmdOrCtrl+S` renders as `Ctrl+S` (or `⌘S` on macOS), never raw.
+      const normalizeAccel = (s?: string) =>
+        s?.replace(/CommandOrControl|CmdOrCtrl/gi, process.platform === "darwin" ? "⌘" : "Ctrl");
+      const hint = item.submenu ? "›" : normalizeAccel(item.sublabel) || normalizeAccel(item.accelerator);
       if (hint) {
         const suffix = doc.createElement("span");
         suffix.style.cssText = "color:#626262;margin-left:18px;font-size:12px";
