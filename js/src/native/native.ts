@@ -747,6 +747,21 @@ export const app = Object.assign(new EventEmitter(), {
     });
     return result?.ok === true;
   },
+  // Electron answers synchronously. gpuijs's host owns the cross-process lock,
+  // so this Promise form is the honest equivalent; awaiting it before opening a
+  // window preserves Electron's usual control flow. `key` overrides the lock
+  // identity for tests or independent components; the default is scoped to the
+  // app's user-data identity, like Electron's userData-scoped lock.
+  requestSingleInstanceLock: async (key?: string) => {
+    const result = await request({
+      t: "singleinstance",
+      key: String(key ?? `${appName()}:${app.getPath("userData")}`),
+      args: process.argv.map(String),
+      cwd: process.cwd(),
+      window: 0,
+    });
+    return result?.ok === true;
+  },
   quit: () => sendApp("quit"),
   hide: () => sendApp("hide"),
   show: () => sendApp("show"),
@@ -821,8 +836,9 @@ export const app = Object.assign(new EventEmitter(), {
 // the host's startup argv (a desktop launch — or `gpuijs dev <app> <url>` —
 // puts the URL in this process's argv; the host forwards it), and `open-url`
 // host events (macOS LaunchServices, via gpui's `on_open_urls`).
-// There is no single-instance forwarding: a second launch is a second
-// process, so the argv path is this process's own startup arguments only.
+// With `app.requestSingleInstanceLock`, a second Windows launch forwards its
+// argv through the first instance as `second-instance`; URL-looking arguments
+// also flow through the same queued `open-url` delivery below.
 // URLs arriving before any `open-url` listener exists are queued and flushed
 // to the first listener, so module-load registration order cannot lose the
 // URL an app was launched with.
@@ -1191,6 +1207,7 @@ export function hostEvent(msg: ShellEvent) {
     case "menu-closed":
     case "clipboard":
     case "protocol":
+    case "single-instance":
     case "dialog": {
       // The host stamps every event with its window; it is not part of these answers.
       const { t, id, type, req, window: _window, ...result } = msg;
@@ -1214,6 +1231,13 @@ export function hostEvent(msg: ShellEvent) {
       } else {
         notificationEvent(rest);
       }
+      return true;
+    }
+    case "second-instance": {
+      const args = Array.isArray(msg.args) ? msg.args.map(String) : [];
+      const cwd = typeof msg.cwd === "string" ? msg.cwd : "";
+      app.emit("second-instance", { preventDefault() {} }, args, cwd);
+      for (const url of argvUrls(args)) deliverUrl(url);
       return true;
     }
     case "open-url":

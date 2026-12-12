@@ -170,6 +170,17 @@ pub enum Call {
         #[serde(default, rename = "appName")]
         app_name: String,
     },
+    /// `app.requestSingleInstanceLock`: `single-instance` answers with `req` and `ok`,
+    /// or an `error`. A failing second launch has already forwarded `args` when possible.
+    SingleInstance {
+        req: u64,
+        #[serde(default)]
+        key: String,
+        #[serde(default)]
+        args: Vec<String>,
+        #[serde(default)]
+        cwd: String,
+    },
     /// `navigator.clipboard.writeText` (`write`, with `text`) or `readText` (`read`);
     /// `clipboard` answers with `req` and the text read, or an `error`.
     Clipboard {
@@ -363,6 +374,17 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             "close" => crate::notify::close(nid),
             _ => eprintln!("[gpuijs] unknown notification call: {op}"),
         },
+        Call::SingleInstance { req, key, args, cwd } => {
+            let (ok, error) = match crate::single_instance::request(&key, args, cwd, bridge, cx) {
+                Ok(ok) => (ok, None),
+                Err(error) => (false, Some(error)),
+            };
+            let mut result = json!({ "req": req, "ok": ok });
+            if let Some(error) = error {
+                result["error"] = json!(error);
+            }
+            bridge.event(HTML, "single-instance", result);
+        }
         Call::Clipboard { req, op, text, image_type, image } => {
             clipboard(req, &op, text, image_type, image, bridge, cx)
         }
@@ -1147,6 +1169,21 @@ mod tests {
             panic!("not a clipboard call");
         };
         assert_eq!((req, op.as_str(), text), (8, "read", None));
+    }
+
+    #[test]
+    fn single_instance_calls_parse_as_written() {
+        let Call::SingleInstance { req, key, args, cwd } = serde_json::from_str(
+            r#"{"t":"singleinstance","req":9,"key":"fixture","args":["myapp://open","--flag"],"cwd":"C:\\work"}"#,
+        )
+        .unwrap()
+        else {
+            panic!("not a single-instance call");
+        };
+        assert_eq!(req, 9);
+        assert_eq!(key, "fixture");
+        assert_eq!(args, vec!["myapp://open".to_string(), "--flag".to_string()]);
+        assert_eq!(cwd, r"C:\work");
     }
 
     #[test]

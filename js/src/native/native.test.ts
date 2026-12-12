@@ -318,6 +318,42 @@ test("setAsDefaultProtocolClient asks the host to register and resolves from its
   await expect(refused).resolves.toBe(false);
 });
 
+test("requestSingleInstanceLock asks the host and resolves from its answer", async () => {
+  const locking = app.requestSingleInstanceLock("fixture-key");
+  expect(sent.at(-1)).toMatchObject({
+    t: "singleinstance",
+    key: "fixture-key",
+    cwd: process.cwd(),
+    window: 0,
+  });
+  expect(requireFrame(sent.at(-1), "singleinstance").args.length).toBeGreaterThan(0);
+  hostEvent({ t: "event", type: "single-instance", req: requestId(sent.at(-1)), ok: true });
+  await expect(locking).resolves.toBe(true);
+
+  const refused = app.requestSingleInstanceLock("fixture-key");
+  hostEvent({ t: "event", type: "single-instance", req: requestId(sent.at(-1)), ok: false });
+  await expect(refused).resolves.toBe(false);
+});
+
+test("second-instance emits Electron's arguments and forwards URL arguments to open-url", () => {
+  const instances: unknown[] = [];
+  const urls: unknown[] = [];
+  const second = (_event: unknown, args: string[], cwd: string) => instances.push([args, cwd]);
+  const openUrl = (_event: unknown, url: string) => urls.push(url);
+  app.on("second-instance", second);
+  app.on("open-url", openUrl);
+  hostEvent({
+    t: "event",
+    type: "second-instance",
+    args: ["bun", "app.js", "myapp://forwarded", "--flag"],
+    cwd: "C:\\work",
+  });
+  expect(instances).toEqual([[["bun", "app.js", "myapp://forwarded", "--flag"], "C:\\work"]]);
+  expect(urls).toEqual(["myapp://forwarded"]);
+  app.off("second-instance", second);
+  app.off("open-url", openUrl);
+});
+
 test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {
   expect(argvUrls(["/usr/bin/bun", ".gpuijs/app.js", "myapp://open/1", "--flag"])).toEqual(["myapp://open/1"]);
   expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);

@@ -19,6 +19,7 @@ mod notify;
 mod protocol;
 mod render;
 mod scrollbar;
+mod single_instance;
 mod sticky;
 mod svg;
 mod transition;
