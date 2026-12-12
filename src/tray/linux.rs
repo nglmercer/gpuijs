@@ -15,40 +15,97 @@ pub(super) fn update(trays: &mut Trays, id: u64, spec: Spec) {
     let events = trays.events.clone();
     std::thread::spawn(move || {
         futures::executor::block_on(async move {
-            let mut item = Indicator {
-                id,
-                spec,
-                pixmaps: Vec::new(),
-                events: events.clone(),
-            };
-            let path = std::path::Path::new(&item.spec.icon);
+            // The pixmap is prepared once: the spec's icon is fixed for the tray's life.
+            // A missing icon no longer forfeits the tray; the item spawns without one.
+            let mut icon_name = spec.icon.clone();
+            let mut pixmaps = Vec::new();
+            let path = std::path::Path::new(&spec.icon);
             if path.is_file() || path.is_absolute() || path.components().count() > 1 {
-                let Ok(rgba) = pixels(&item.spec.icon) else {
-                    let _ = events.unbounded_send(Event::Available(id, false));
-                    return;
-                };
-                item.spec.icon.clear();
-                item.pixmaps.push(pixmap(rgba));
+                match pixels(&spec.icon) {
+                    Ok(rgba) => {
+                        icon_name.clear();
+                        pixmaps.push(pixmap(rgba));
+                    }
+                    Err(err) => {
+                        eprintln!("[gpuijs tray] icon load failed for {:?}: {err}", spec.icon);
+                    }
+                }
             }
-            let Ok(handle) = item.spawn().await else {
-                let _ = events.unbounded_send(Event::Available(id, false));
-                return;
-            };
-            let _ = events.unbounded_send(Event::Available(id, true));
-            while let Some(next) = rx.next().await {
-                if handle
-                    .update(|item| {
-                        item.spec.tooltip = next.tooltip;
-                        item.spec.items = next.items;
-                    })
-                    .await
-                    .is_none()
-                {
-                    let _ = events.unbounded_send(Event::Available(id, false));
+            let mut cur = spec;
+            let mut backoff = std::time::Duration::from_millis(500);
+            let mut unavailable_sent = false;
+            loop {
+                // `spawn` consumes the item, so each attempt (or respawn after the panel
+                // restarts) rebuilds it from the latest spec.
+                let mut item = Indicator {
+                    id,
+                    spec: cur.clone(),
+                    pixmaps: pixmaps.clone(),
+                    events: events.clone(),
+                };
+                item.spec.icon = icon_name.clone();
+                let handle = match item.spawn().await {
+                    Ok(handle) => handle,
+                    Err(err) => {
+                        if !unavailable_sent {
+                            eprintln!("[gpuijs tray] spawn failed: {err}; retrying in the background");
+                            let _ = events.unbounded_send(Event::Available(id, false));
+                            unavailable_sent = true;
+                        }
+                        // Apps commonly start before the panel does (login ordering), and a
+                        // host can appear at any time: retry with capped backoff while still
+                        // applying spec updates and noticing destroy.
+                        let mut waited = 0u64;
+                        let slice = backoff.as_millis() as u64;
+                        while waited < slice {
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                            waited += 100;
+                            loop {
+                                match rx.try_next() {
+                                    Ok(Some(next)) => {
+                                        cur.tooltip = next.tooltip;
+                                        cur.items = next.items;
+                                    }
+                                    Ok(None) => return, // channel closed: destroyed while waiting
+                                    Err(_) => break,    // empty for now; keep waiting
+                                }
+                            }
+                        }
+                        backoff = (backoff * 2).min(std::time::Duration::from_secs(10));
+                        continue;
+                    }
+                };
+                backoff = std::time::Duration::from_millis(500);
+                if unavailable_sent {
+                    unavailable_sent = false;
+                }
+                let _ = events.unbounded_send(Event::Available(id, true));
+                let mut lost = false;
+                while let Some(next) = rx.next().await {
+                    cur.tooltip = next.tooltip.clone();
+                    cur.items = next.items.clone();
+                    if handle
+                        .update(|item| {
+                            item.spec.tooltip = next.tooltip;
+                            item.spec.items = next.items;
+                        })
+                        .await
+                        .is_none()
+                    {
+                        // The D-Bus connection or the registration died, typically a panel
+                        // or watcher restart: respawn instead of giving up for good.
+                        eprintln!("[gpuijs tray] connection lost; respawning");
+                        let _ = events.unbounded_send(Event::Available(id, false));
+                        unavailable_sent = true;
+                        lost = true;
+                        break;
+                    }
+                }
+                if !lost {
+                    handle.shutdown().await;
                     return;
                 }
             }
-            handle.shutdown().await;
         })
     });
 }
