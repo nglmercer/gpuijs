@@ -198,6 +198,34 @@ test("focus() moves the active element, runs onFocus/onBlur and tells the host",
   expect(r.activeElement()).toBe(r.body);
 });
 
+test("autofocus focuses the input when its dialog mounts, like a browser", async () => {
+  let field!: HostElement;
+  const { r, sent } = setup(h("div", null, h("button", null, "idle")));
+  await tick();
+  expect(r.activeElement()).toBe(r.body);
+  // A dialog mounted later (a Vue `v-if` or a conditional React subtree) focuses its autofocus
+  // control right away, without waiting for a manual click.
+  r.render(
+    h("div", null,
+      h("button", null, "idle"),
+      h("section", null, h("input", { autoFocus: true, ref: (n) => (field = n) })),
+    ),
+  );
+  await tick();
+  expect(r.activeElement()).toBe(field);
+  expect(opsOf(sent)).toContainEqual({ focus: hostId(field) });
+  // A subtree inserted without the attribute does not steal the focus back.
+  r.render(
+    h("div", null,
+      h("button", null, "idle"),
+      h("section", null, h("input", { autoFocus: true, ref: (n) => (field = n) })),
+      h("p", null, "later"),
+    ),
+  );
+  await tick();
+  expect(r.activeElement()).toBe(field);
+});
+
 test("capture handlers run first, node listeners work, and document hears presses", async () => {
   const order: unknown[] = [];
   let inner!: HostElement;

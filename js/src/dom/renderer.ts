@@ -535,6 +535,13 @@ export function createRenderer(
     removing(child.parent, child);
     editChildren(child.parent, "remove", child);
   }
+  // The autofocus attribute applies when its element is inserted into the document, not only
+  // inside a <dialog>: a mounted dialog or panel focuses its marked control, as a browser does.
+  function autofocusInserted(child: HostElement) {
+    if (!child.isConnected) return;
+    const target = subtree(child).find((k) => k.tag && !disabledState(k) && (k.props.autoFocus || k.hasAttribute("autofocus")));
+    target?.focus();
+  }
   function append(parent: HostElement, child: HostElement) {
     if (child.sheet) sheets?.head.appendChild(child.sheet);
     detach(child);
@@ -542,6 +549,7 @@ export function createRenderer(
     editChildren(parent, "append", child);
     inserted(parent, child);
     iframes?.tree(child);
+    autofocusInserted(child);
     if (owned(parent) && live(parent) && live(child)) queue({ append: [parent.hid, child.hid] });
   }
   function insert(parent: HostElement, child: HostElement, before: HostElement) {
@@ -551,6 +559,7 @@ export function createRenderer(
     editChildren(parent, "insert", child, before);
     inserted(parent, child);
     iframes?.tree(child);
+    autofocusInserted(child);
     if (!owned(parent) || !live(parent) || !live(child)) return;
     if (live(before)) return void queue({ insert: [parent.hid, child.hid, before.hid] });
     // Before a comment (the host doesn't have it): before the next node it has, else last.
