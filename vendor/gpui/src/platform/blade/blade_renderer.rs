@@ -1398,6 +1398,8 @@ impl BladeRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene, completion: Option<FrameCompletion>) {
+        let prof = std::env::var_os("GPUIJS_PROFILE").is_some();
+        let t0 = std::time::Instant::now();
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -1405,6 +1407,8 @@ impl BladeRenderer {
             profiling::scope!("acquire frame");
             self.surface.acquire_frame()
         };
+        let t_acquire = t0.elapsed();
+        let t1 = std::time::Instant::now();
         self.command_encoder.init_texture(frame.texture());
         // gpuijs patch: offscreen group textures render from their first frame too; they are
         // always cleared before use, so the per-frame transition discarding content is fine.
@@ -1418,9 +1422,13 @@ impl BladeRenderer {
 
         let frame_view = frame.texture_view();
         self.render_scene(scene, frame_view);
+        let t_render = t1.elapsed();
+        let t2 = std::time::Instant::now();
 
         self.command_encoder.present(frame);
         let sync_point = self.gpu.submit(&mut self.command_encoder);
+        let t_submit = t2.elapsed();
+        let t3 = std::time::Instant::now();
         if let Some(completion) = completion {
             self.track_completion(&sync_point, completion);
         }
@@ -1430,6 +1438,16 @@ impl BladeRenderer {
         self.atlas.after_frame(&sync_point);
 
         self.wait_for_gpu();
+        let t_wait = t3.elapsed();
+        if prof {
+            eprintln!(
+                "[gpuijs profile] present-detail acquire {:.2} render {:.2} submit {:.2} wait {:.2}",
+                t_acquire.as_secs_f64() * 1000.,
+                t_render.as_secs_f64() * 1000.,
+                t_submit.as_secs_f64() * 1000.,
+                t_wait.as_secs_f64() * 1000.
+            );
+        }
         self.last_sync_point = Some(sync_point);
     }
 
