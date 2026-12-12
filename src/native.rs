@@ -82,7 +82,7 @@ impl WindowSpec {
 }
 
 /// A menu item as JS sends it: Electron's `MenuItem`, with menu roles already expanded.
-#[derive(Deserialize, Debug)]
+#[derive(Clone, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
     pub id: u64,

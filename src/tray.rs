@@ -12,7 +12,7 @@ mod platform;
 #[path = "tray/windows.rs"]
 mod platform;
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Spec {
     icon: String,
     tooltip: String,
