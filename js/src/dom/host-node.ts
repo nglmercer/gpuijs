@@ -86,6 +86,12 @@ export interface HostElement extends NodeReceiver, ChildList<HostElement> {
   focus(options?: FocusOptions): void;
   click(): void;
   files?: GPUiJSFileList | null;
+  options?: HostElement[];
+  selectedOptions?: HostElement[];
+  selectedIndex?: number;
+  selected?: boolean;
+  _selected?: boolean;
+  multiple?: boolean;
   stepUp?(count?: number): void;
   stepDown?(count?: number): void;
   showPicker?(): void;
@@ -330,6 +336,21 @@ const selectionError = (message: string, name = "InvalidStateError") => new DOME
 
 // What the control shows for chosen files: one filename, or the count as browser file inputs do.
 const fileLabel = (files: readonly File[]) => files.length === 0 ? "" : files.length === 1 ? files[0].name : `${files.length} files`;
+
+function selectOptions(select: HostElement): HostElement[] {
+  const options: HostElement[] = [];
+  const walk = (node: HostElement): void => {
+    for (const child of node.kids ?? []) child.tag === "option" ? options.push(child) : walk(child);
+  };
+  walk(select);
+  return options;
+}
+
+function ownerSelect(option: HostElement): HostElement | undefined {
+  const parent = option.parent;
+  if (parent?.tag === "select") return parent;
+  if (parent?.tag === "optgroup" && parent.parent?.tag === "select") return parent.parent;
+}
 
 // What a ref to a host element exposes. Libraries like Radix call DOM methods on refs in effects;
 // gpuijs has no DOM, so these answer from the tree where they can and do nothing otherwise.
@@ -688,8 +709,43 @@ export const HostNode = {
     this._selectionDirection = len ? "forward" : "none";
     this.dom?.setSelection?.(this, 0, len, false);
   },
+  get multiple() {
+    return this.tag === "select" ? this.hasAttribute("multiple") : undefined;
+  },
   get options() {
-    return this.tag === "select" ? (this.kids ?? []).filter((k) => k.tag === "option") : undefined;
+    return this.tag === "select" ? selectOptions(this) : undefined;
+  },
+  get selectedOptions() {
+    return this.tag === "select" ? selectOptions(this).filter((option) => option.selected) : undefined;
+  },
+  get selectedIndex() {
+    if (this.tag !== "select") return undefined;
+    return selectOptions(this).findIndex((option) => option.selected);
+  },
+  set selectedIndex(index: number | undefined) {
+    if (this.tag !== "select" || index === undefined) return;
+    const option = selectOptions(this)[index];
+    if (option) this.value = option.value;
+  },
+  get selected() {
+    if (this.tag !== "option") return undefined;
+    const select = ownerSelect(this);
+    if (!select || select.multiple) {
+      return Boolean(this._selected ?? this.props?.selected ?? this.props?.defaultSelected ?? this.getAttribute("selected"));
+    }
+    return select.value === this.value;
+  },
+  set selected(value: boolean | undefined) {
+    if (this.tag !== "option") return;
+    const selected = Boolean(value);
+    this._selected = selected;
+    const select = ownerSelect(this);
+    if (!select || select.multiple) {
+      this.dom.touch(this);
+      return;
+    }
+    if (selected) select.value = this.value;
+    else if (select.value === this.value) select.value = "";
   },
   get parentNode() {
     return this.parent;

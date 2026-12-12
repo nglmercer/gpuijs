@@ -113,7 +113,12 @@ impl Owner {
     }
 
     pub(super) fn register(&self) -> bool {
-        unsafe { Shell_NotifyIconW(NIM_ADD, &self.data).as_bool() }
+        unsafe {
+            Shell_NotifyIconW(NIM_ADD, &self.data).as_bool()
+                // Explorer can still know the icon while its taskbar is being recreated;
+                // then the add fails as a duplicate even though no visible icon survived.
+                || Shell_NotifyIconW(NIM_MODIFY, &self.data).as_bool()
+        }
     }
 
     pub(super) fn popup(&self) -> Option<u64> {

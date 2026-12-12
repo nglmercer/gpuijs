@@ -345,18 +345,30 @@ fn is_executable_file(path: &std::path::Path) -> bool {
 
 /// The first `name` that is an executable file in any of `dirs`.
 pub fn find_on_path_dirs(name: &str, dirs: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
-    dirs.iter().map(|d| d.join(name)).find(|p| is_executable_file(p))
+    let mut candidates = vec![name.to_string()];
+    #[cfg(windows)]
+    if std::path::Path::new(name).extension().is_none() {
+        let pathext = std::env::var("PATHEXT").unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".into());
+        candidates.extend(
+            pathext
+                .split(';')
+                .filter(|ext| !ext.is_empty())
+                .map(|ext| format!("{name}{ext}")),
+        );
+    }
+    dirs.iter()
+        .flat_map(|d| candidates.iter().map(move |candidate| d.join(candidate)))
+        .find(|p| is_executable_file(p))
 }
 
 fn path_dirs(get: &dyn Fn(&str) -> Option<String>) -> Vec<std::path::PathBuf> {
     match get("PATH") {
-        Some(path) => path
-            .split(':')
-            .filter(|d| !d.is_empty())
-            .map(std::path::PathBuf::from)
-            .collect(),
+        Some(path) => std::env::split_paths(std::ffi::OsStr::new(&path)).collect(),
         // No PATH to consult: the directories a desktop session starts with.
+        #[cfg(unix)]
         None => ["/usr/local/bin", "/usr/bin", "/bin"].iter().map(std::path::PathBuf::from).collect(),
+        #[cfg(not(unix))]
+        None => Vec::new(),
     }
 }
 
@@ -424,7 +436,7 @@ pub fn absolutize_executable_path(base: &std::path::Path, path: &str, get: &dyn 
     if path.is_empty() {
         return path.to_string();
     }
-    if path.contains('/') {
+    if path.contains('/') || path.contains('\\') {
         return absolutize(base, path);
     }
     if let Some(found) = resolve_on_path(path, get, base) {
@@ -702,57 +714,35 @@ pub fn plan_registration(
     Ok((schemes.clone(), desktop_file(app_name, &schemes, exec)))
 }
 
-/// Registers `scheme` for this app on Linux: writes (or extends) the app's
-/// `.desktop` entry under the user's applications directory, makes it the
-/// default `x-scheme-handler/<scheme>` handler with `xdg-mime`, and refreshes
-/// the desktop database where that tool exists. `path`/`args` are Electron's
-/// optional executable override: the executable is absolutized against this
-/// process's cwd (like every path in the entry), the arguments are launched
-/// exactly as given; without them a
-/// dev launch re-runs the CLI (`gpuijs dev <app-dir>`) when it is locatable,
-/// else launches this host with the dev bundle behind the captured
-/// `GPUIJS_*` environment — and a packaged launch (no bundle) launches this
-/// host, which sets its own environment. The URL is appended last (`%u`).
-///
-/// Other platforms are handled by the caller (macOS goes through gpui); this
-/// answers an error there rather than writing anything.
-pub fn register(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str]) -> Result<(), String> {
-    #[cfg(target_os = "linux")]
-    {
-        register_linux(scheme, app_name, path, args)
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = (scheme, app_name, path, args);
-        Err("protocol registration is not supported on this platform".into())
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str]) -> Result<(), String> {
-    let scheme = normalized_scheme(scheme).ok_or_else(|| format!("invalid protocol scheme: {scheme:?}"))?;
-
-    // What the entry launches. Electron's override is honored exactly (the
-    // caller chose a launch target; nothing of this host's is injected).
-    // Otherwise a dev bundle re-runs the CLI when it can be located with an
-    // absolute Bun — the CLI rebuilds the bundle and stylesheet and re-sets
-    // GPUIJS_CSS/PUBLIC/APP_NAME/BODY_CLASS itself, so the relaunch matches a
-    // CLI launch even though the desktop session lacks that environment and
-    // may lack Bun on its PATH. Without a locatable CLI the host launches the
-    // bundle directly behind the captured GPUIJS_* assignments (plus the few
-    // the CLI would have synthesized). A packaged launch (no bundle) needs
-    // neither: `packaged` in main.rs sets the sidecar's environment itself.
+/// What a protocol launch starts. Electron's override is honored exactly (the
+/// caller chose a launch target; nothing of this host's is injected). Otherwise
+/// a dev bundle re-runs the CLI when it can be located with an absolute Bun —
+/// the CLI rebuilds the bundle and stylesheet and re-sets the bundle variables
+/// itself, so the relaunch matches a CLI launch even though the desktop session
+/// lacks that environment and may lack Bun on its PATH. Without a locatable CLI
+/// the host launches the bundle directly behind the captured GPUIJS_*
+/// assignments (plus the few the CLI would have synthesized). A packaged launch
+/// (no bundle) needs neither: `packaged` in main.rs sets the sidecar's
+/// environment itself.
+fn registration_launch_spec(
+    app_name: &str,
+    path: Option<&str>,
+    args: &[&str],
+) -> Result<LaunchSpec, String> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
     let get_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     let extra_args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
-    let spec = match path {
+    Ok(match path {
         // The override's executable is absolutized like every other path in
-        // the entry (a relative override otherwise breaks from the desktop
-        // session's cwd); its arguments are the caller's and stay as given.
+        // the registration (a relative override otherwise breaks from the
+        // desktop session's cwd); its arguments are the caller's and stay as given.
         Some(p) => LaunchSpec::new(absolutize_executable_path(&cwd, p, &get_env), extra_args),
         None => {
-            let exe_path = std::env::current_exe().map_err(|e| format!("locating this app's executable: {e}"))?;
-            let exe = canonical_or_normalized(&exe_path).to_string_lossy().into_owned();
+            let exe_path = std::env::current_exe()
+                .map_err(|e| format!("locating this app's executable: {e}"))?;
+            let exe = canonical_or_normalized(&exe_path)
+                .to_string_lossy()
+                .into_owned();
             let argv: Vec<String> = std::env::args().skip(1).collect();
             let bundle = split_launch_args(&argv).0.map(|b| absolutize(&cwd, &b));
             match bundle {
@@ -762,10 +752,9 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
                     let cli = resolve_cli(&get_env, &exe_path, appdir.as_deref(), &cwd);
                     if let (Some(appdir), Some(cli), Some(bun)) = (&appdir, &cli, &bun) {
                         // resolve_* already absolutize, but every path that
-                        // reaches the entry is absolutized here at the point
-                        // of use too, so no branch can leak a relative path
-                        // (host in `GPUIJS_HOST`, CLI script, app dir, Bun)
-                        // into the Exec line.
+                        // reaches the registration is absolutized here at the
+                        // point of use too, so no branch can leak a relative
+                        // path into the launch command.
                         let mut leading = vec![
                             absolutize(&cwd, &cli.to_string_lossy()),
                             "dev".to_string(),
@@ -786,17 +775,165 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
                             .parent()
                             .map(|d| d.join("app.css"))
                             .is_some_and(|p| p.is_file());
-                        synthesized_dev_env(&bundle, app_name, &mut env, css_exists, bun.as_deref());
+                        synthesized_dev_env(
+                            &bundle,
+                            app_name,
+                            &mut env,
+                            css_exists,
+                            bun.as_deref(),
+                        );
                         absolutize_captured_env(&mut env, &cwd, &get_env);
                         let mut leading = vec![bundle];
                         leading.extend(extra_args);
-                        LaunchSpec { executable: exe, leading, env }
+                        LaunchSpec {
+                            executable: exe,
+                            leading,
+                            env,
+                        }
                     }
                 }
                 None => LaunchSpec::new(exe, extra_args),
             }
         }
-    };
+    })
+}
+
+/// `CreateProcess` and PowerShell do not accept Win32 paths in the `\\?\`
+/// verbatim form that Rust's `canonicalize` returns. Registry commands need the
+/// ordinary spelling; UNC verbatim paths collapse to their normal UNC form.
+fn windows_shell_path(path: &str) -> std::borrow::Cow<'_, str> {
+    if let Some(rest) = path.strip_prefix(r"\\?\UNC\") {
+        std::borrow::Cow::Owned(format!(r"\\{rest}"))
+    } else if let Some(rest) = path.strip_prefix(r"\\?\") {
+        std::borrow::Cow::Borrowed(rest)
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    }
+}
+
+/// One token in a Windows command line, quoted as `CommandLineToArgvW` reads it.
+fn windows_command_token(token: &str) -> String {
+    let token = windows_shell_path(token);
+    let token = token.as_ref();
+    if !token.is_empty() && token.chars().all(|c| !c.is_whitespace() && c != '"') {
+        return token.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0;
+    for c in token.chars() {
+        match c {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                out.push_str(&"\\".repeat(backslashes));
+                backslashes = 0;
+                out.push(c);
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// `executable` and `leading` as one Windows command line. Callers append the
+/// protocol placeholder (`"%1"`) themselves: it is shell syntax, not an argument
+/// already in hand.
+pub fn windows_command_line(executable: &str, leading: &[String]) -> String {
+    std::iter::once(executable)
+        .chain(leading.iter().map(String::as_str))
+        .map(windows_command_token)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// A PowerShell single-quoted string literal.
+fn powershell_string(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+/// The per-launch PowerShell script behind a Windows protocol registration.
+/// Environment assignments cannot ride a registry command directly, so they are
+/// materialized here; the clicked URL arrives as the script's first argument.
+/// Keeping the launch target in script arguments (not string interpolation)
+/// preserves it as exactly one argv entry however the URL is spelled.
+pub fn windows_launcher_script(spec: &LaunchSpec) -> String {
+    let mut script = String::from("\u{feff}param([string]$url = '')\n");
+    for (name, value) in &spec.env {
+        script.push_str(&format!("$env:{name} = {}\n", powershell_string(value)));
+    }
+    script.push_str("& ");
+    script.push_str(&powershell_string(&windows_shell_path(&spec.executable)));
+    for arg in &spec.leading {
+        script.push(' ');
+        script.push_str(&powershell_string(&windows_shell_path(arg)));
+    }
+    script.push_str(" $url\nexit $LASTEXITCODE\n");
+    script
+}
+
+/// The PowerShell executable used for a scripted protocol launch.
+#[cfg(target_os = "windows")]
+fn powershell_exe() -> String {
+    let exe = std::env::var_os("SystemRoot")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows"))
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    if exe.is_file() {
+        exe.to_string_lossy().into_owned()
+    } else {
+        "powershell.exe".to_string()
+    }
+}
+
+/// The hashed launcher filename for one Windows protocol launch target.
+pub fn windows_launcher_filename(app_name: &str, launch_key: &str) -> String {
+    let id = desktop_entry_id(app_name, launch_key);
+    format!("{}.ps1", id.strip_suffix(".desktop").unwrap_or(&id))
+}
+
+
+/// Registers `scheme` for this app on Linux: writes (or extends) the app's
+/// `.desktop` entry under the user's applications directory, makes it the
+/// default `x-scheme-handler/<scheme>` handler with `xdg-mime`, and refreshes
+/// the desktop database where that tool exists. `path`/`args` are Electron's
+/// optional executable override: the executable is absolutized against this
+/// process's cwd (like every path in the entry), the arguments are launched
+/// exactly as given; without them a
+/// dev launch re-runs the CLI (`gpuijs dev <app-dir>`) when it is locatable,
+/// else launches this host with the dev bundle behind the captured
+/// `GPUIJS_*` environment — and a packaged launch (no bundle) launches this
+/// host, which sets its own environment. The URL is appended last (`%u`).
+///
+/// Other platforms are handled by the caller (macOS goes through gpui); this
+/// answers an error there rather than writing anything.
+pub fn register(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str]) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        register_linux(scheme, app_name, path, args)
+    }
+    #[cfg(target_os = "windows")]
+    {
+        register_windows(scheme, app_name, path, args)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+    {
+        let _ = (scheme, app_name, path, args);
+        Err("protocol registration is not supported on this platform".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str]) -> Result<(), String> {
+    let scheme = normalized_scheme(scheme).ok_or_else(|| format!("invalid protocol scheme: {scheme:?}"))?;
+
+    let spec = registration_launch_spec(app_name, path, args)?;
+    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let get_env = |name: &str| std::env::var(name).ok().filter(|v| !v.is_empty());
     // One canonical `env` whatever the launching session's `PATH` offered;
     // entries written with a different `env` token still merge semantically
     // in `plan_registration` (see `semantic_exec_key`).
@@ -846,6 +983,73 @@ fn register_linux(scheme: &str, app_name: &str, path: Option<&str>, args: &[&str
         Ok(status) => eprintln!("[gpuijs] update-desktop-database exited with {status}"),
         Err(e) => eprintln!("[gpuijs] update-desktop-database: {e}"),
     }
+    Ok(())
+}
+
+/// Registers `scheme` under `HKCU\Software\Classes\<scheme>`. The open command
+/// launches a fresh instance with the clicked URL as its final argv entry; as
+/// on Linux, there is no single-instance forwarding. A launch with captured
+/// environment uses a per-target PowerShell launcher under the user's local
+/// application data, because registry commands cannot carry environment
+/// assignments directly. A launch without captured environment is registered
+/// as its direct command line.
+#[cfg(target_os = "windows")]
+fn register_windows(
+    scheme: &str,
+    app_name: &str,
+    path: Option<&str>,
+    args: &[&str],
+) -> Result<(), String> {
+    let scheme =
+        normalized_scheme(scheme).ok_or_else(|| format!("invalid protocol scheme: {scheme:?}"))?;
+    let spec = registration_launch_spec(app_name, path, args)?;
+    let command = if spec.env.is_empty() {
+        format!(
+            "{} \"%1\"",
+            windows_command_line(&spec.executable, &spec.leading)
+        )
+    } else {
+        let base = std::env::var_os("LOCALAPPDATA")
+            .map(std::path::PathBuf::from)
+            .or_else(|| std::env::var_os("APPDATA").map(std::path::PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("USERPROFILE")
+                    .map(|home| std::path::PathBuf::from(home).join(r"AppData\Local"))
+            })
+            .ok_or("neither LOCALAPPDATA, APPDATA nor USERPROFILE is set")?;
+        let launchers = base.join("gpuijs").join("protocols");
+        std::fs::create_dir_all(&launchers)
+            .map_err(|e| format!("creating {}: {e}", launchers.display()))?;
+        let launcher = launchers.join(windows_launcher_filename(app_name, &spec.key()));
+        std::fs::write(&launcher, windows_launcher_script(&spec))
+            .map_err(|e| format!("writing {}: {e}", launcher.display()))?;
+        let launcher = launcher.to_string_lossy().into_owned();
+        let leading = vec![
+            "-NoProfile".to_string(),
+            "-ExecutionPolicy".to_string(),
+            "Bypass".to_string(),
+            "-File".to_string(),
+            launcher,
+        ];
+        format!(
+            "{} \"%1\"",
+            windows_command_line(&powershell_exe(), &leading)
+        )
+    };
+
+    let class = format!(r"Software\Classes\{scheme}");
+    let root = windows_registry::CURRENT_USER
+        .create(&class)
+        .map_err(|e| format!("creating HKCU\\{class}: {e}"))?;
+    root.set_string("", format!("URL:{app_name} Protocol"))
+        .map_err(|e| format!("writing HKCU\\{class}: {e}"))?;
+    root.set_string("URL Protocol", "")
+        .map_err(|e| format!("writing HKCU\\{class} URL Protocol: {e}"))?;
+    let open = root
+        .create(r"shell\open\command")
+        .map_err(|e| format!("creating HKCU\\{class}\\shell\\open\\command: {e}"))?;
+    open.set_string("", &command)
+        .map_err(|e| format!("writing HKCU\\{class}\\shell\\open\\command: {e}"))?;
     Ok(())
 }
 
@@ -917,6 +1121,60 @@ mod tests {
             "/usr/bin/gpuijs \"\\\"quoted\\\"\" \"\\$HOME\" \"a\\`b\" \"\" %u",
         );
         assert_eq!(exec_line("/usr/bin/gpuijs", &[]), "/usr/bin/gpuijs %u");
+    }
+
+    #[test]
+    fn windows_command_lines_quote_arguments_for_commandlineargvw() {
+        assert_eq!(
+            windows_command_line(
+                r"C:\Program Files\gpuijs\gpuijs.exe",
+                &[r"C:\app with space\.gpuijs\app.js".into(), "--flag".into()],
+            ),
+            r#""C:\Program Files\gpuijs\gpuijs.exe" "C:\app with space\.gpuijs\app.js" --flag"#,
+        );
+        assert_eq!(
+            windows_command_line(
+                r"C:\plain\gpuijs.exe",
+                &[r#"a"b"#.into(), r"C:\trailing space\".into(), "".into()]
+            ),
+            r#"C:\plain\gpuijs.exe "a\"b" "C:\trailing space\\" """#,
+        );
+        assert_eq!(
+            windows_command_line(
+                r"\\?\C:\tools\bun.exe",
+                &[
+                    r"\\?\C:\repo\app.js".into(),
+                    r"\\?\UNC\server\share\app".into()
+                ]
+            ),
+            r"C:\tools\bun.exe C:\repo\app.js \\server\share\app",
+        );
+    }
+
+    #[test]
+    fn windows_launcher_scripts_carry_environment_and_quote_power_shell_strings() {
+        let spec = LaunchSpec {
+            executable: r"C:\Program Files\bun\bun.exe".into(),
+            leading: vec![
+                r"C:\repo\it's\gpuijs.js".into(),
+                "dev".into(),
+                r"C:\app with space".into(),
+                "--".into(),
+            ],
+            env: vec![(
+                "GPUIJS_HOST".into(),
+                r"C:\repo\target\debug\gpuijs.exe".into(),
+            )],
+        };
+        let script = windows_launcher_script(&spec);
+        assert!(script.starts_with('\u{feff}'), "{script:?}");
+        assert!(
+            script.contains("$env:GPUIJS_HOST = 'C:\\repo\\target\\debug\\gpuijs.exe'"),
+            "{script}"
+        );
+        assert!(script.contains("& 'C:\\Program Files\\bun\\bun.exe' 'C:\\repo\\it''s\\gpuijs.js' 'dev' 'C:\\app with space' '--' $url"), "{script}");
+        assert!(script.ends_with("exit $LASTEXITCODE\n"), "{script}");
+        assert!(windows_launcher_filename("My App", &spec.key()).ends_with(".ps1"));
     }
 
     #[test]
@@ -1248,9 +1506,13 @@ mod tests {
             _ => None,
         };
         assert_eq!(resolve_bun(&get_slash, &dir), Some(canonical_bun.to_string_lossy().into_owned()));
+        let path = std::env::join_paths([std::path::Path::new("rebins"), std::path::Path::new("/nonexistent")])
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let get_bare_relative_path = |name: &str| match name {
             "GPUIJS_BUN" => Some("bun".to_string()),
-            "PATH" => Some("rebins:/nonexistent".to_string()),
+            "PATH" => Some(path.clone()),
             _ => None,
         };
         assert_eq!(resolve_bun(&get_bare_relative_path, &dir), Some(canonical_bun.to_string_lossy().into_owned()));

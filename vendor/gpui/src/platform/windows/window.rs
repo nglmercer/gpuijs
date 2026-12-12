@@ -408,9 +408,9 @@ impl WindowsWindow {
 
             (WS_EX_APPWINDOW, dwstyle)
         };
-        if !disable_direct_composition {
-            dwexstyle |= WS_EX_NOREDIRECTIONBITMAP;
-        }
+        // gpuijs patch: keep the window's redirection bitmap even when DirectComposition
+        // presents the client area. Without it GDI has nowhere to draw a native menu bar
+        // (`SetMenu`), so application menus exist in UIA but never become visible.
 
         let hinstance = get_module_handle();
         let display = if let Some(display_id) = params.display_id {

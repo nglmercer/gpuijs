@@ -403,7 +403,7 @@ fn protocol(
         reply(false, Some(format!("invalid protocol scheme: {scheme:?}")));
         return;
     };
-    if cfg!(target_os = "linux") {
+    if cfg!(any(target_os = "linux", target_os = "windows")) {
         let args: Vec<&str> = args.iter().map(String::as_str).collect();
         match crate::deeplink::register(&scheme, app_name, path, &args) {
             Ok(()) => reply(true, None),

@@ -253,6 +253,7 @@
       "optionalDependencies": {
         "@gpuijs/darwin-arm64": "0.1.0",
         "@gpuijs/darwin-x64": "0.1.0",
+        "@gpuijs/linux-x64": "0.1.0",
         "@gpuijs/win32-x64": "0.1.0",
       },
       "peerDependencies": {
@@ -273,9 +274,20 @@
       "name": "@gpuijs/darwin-x64",
       "version": "0.1.0",
     },
+    "npm/linux-x64": {
+      "name": "@gpuijs/linux-x64",
+      "version": "0.1.0",
+    },
     "npm/win32-x64": {
       "name": "@gpuijs/win32-x64",
       "version": "0.1.0",
+    },
+    "scripts/windows-smoke": {
+      "name": "gpuijs-windows-smoke",
+      "dependencies": {
+        "@gpuijs/core": "workspace:*",
+        "vue": "^3.5",
+      },
     },
   },
   "packages": {
@@ -408,6 +420,8 @@
     "@gpuijs/darwin-arm64": ["@gpuijs/darwin-arm64@workspace:npm/darwin-arm64"],
 
     "@gpuijs/darwin-x64": ["@gpuijs/darwin-x64@workspace:npm/darwin-x64"],
+
+    "@gpuijs/linux-x64": ["@gpuijs/linux-x64@workspace:npm/linux-x64"],
 
     "@gpuijs/win32-x64": ["@gpuijs/win32-x64@workspace:npm/win32-x64"],
 
@@ -1078,6 +1092,8 @@
     "get-nonce": ["get-nonce@1.0.1", "", {}, "sha512-FJhYRoDaiatfEkUK8HKlicmu/3SGFD51q3itKDGoSTysQJBnfOcxU5GxnhE1E6soB76MbT0MBtnKJuXyAx+96Q=="],
 
     "goober": ["goober@2.1.19", "", { "peerDependencies": { "csstype": "^3.0.10" } }, "sha512-U7veizMqxyKlM58+Z5j2ngJBH/r9siDmxpvNxSw0PylF6WQvrASJEZrxh1hidRBJc2jqoBVSyOban5u8m+6Rxg=="],
+
+    "gpuijs-windows-smoke": ["gpuijs-windows-smoke@workspace:scripts/windows-smoke"],
 
     "graceful-fs": ["graceful-fs@4.2.11", "", {}, "sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ=="],
 

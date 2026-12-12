@@ -16,6 +16,26 @@ test("change events update target.value and the input seq", async () => {
   expect(seen).toBe("ab");
 });
 
+test("a host select change updates option selection state", async () => {
+  let select!: HostElement;
+  const { r } = setup(
+    h(
+      "select",
+      { ref: (n) => (select = n) },
+      h("option", { value: "a" }, "A"),
+      h("optgroup", null, h("option", { value: "b" }, "B")),
+    ),
+  );
+  await tick();
+  expect(select.value).toBe("a");
+  expect(select.selectedIndex).toBe(0);
+  expect(select.selectedOptions?.map((option) => option.value)).toEqual(["a"]);
+  r.dispatch({ t: "event", id: select.hid, type: "change", value: "b" });
+  expect(select.value).toBe("b");
+  expect(select.selectedIndex).toBe(1);
+  expect(select.selectedOptions?.map((option) => option.value)).toEqual(["b"]);
+});
+
 test("a script writing a React input's value shows it in the host", async () => {
   let input!: HostElement;
   const { r, sent } = setup(h("input", { ref: (n) => (input = n), placeholder: "pick" }));

@@ -20,7 +20,17 @@ enum IpcStreamInner {
     /// The server end of a Windows named pipe. Unlike a connected client, it may still need its
     /// blocking `ConnectNamedPipe` handshake before the first write.
     #[cfg(windows)]
-    PipeServer(File, std::sync::Arc<std::sync::OnceLock<i32>>),
+    PipeServer(File, std::sync::Arc<PipeState>),
+}
+
+/// Duplicated pipe handles share one file object on Windows. Overlapped operations still need
+/// one serialization point per direction, while allowing a read and a write to be in flight together.
+#[cfg(windows)]
+#[derive(Default)]
+struct PipeState {
+    connected: std::sync::OnceLock<i32>,
+    read_lock: std::sync::Mutex<()>,
+    write_lock: std::sync::Mutex<()>,
 }
 
 impl Read for IpcStream {
@@ -30,7 +40,11 @@ impl Read for IpcStream {
             #[cfg(unix)]
             IpcStreamInner::Unix(stream) => stream.read(buf),
             #[cfg(windows)]
-            IpcStreamInner::PipeServer(file, _) => file.read(buf),
+            IpcStreamInner::PipeServer(file, state) => {
+                wait_pipe_connected(file, state)?;
+                let _guard = state.read_lock.lock().unwrap();
+                overlapped_read(file, buf)
+            }
         }
     }
 }
@@ -44,7 +58,8 @@ impl Write for IpcStream {
             #[cfg(windows)]
             IpcStreamInner::PipeServer(file, state) => {
                 wait_pipe_connected(file, state)?;
-                file.write(buf)
+                let _guard = state.write_lock.lock().unwrap();
+                overlapped_write(file, buf)
             }
         }
     }
@@ -312,7 +327,7 @@ fn create_named_pipe(path: &Path) -> io::Result<File> {
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::io::FromRawHandle;
     use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-    use windows_sys::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_OVERLAPPED, PIPE_ACCESS_DUPLEX};
     use windows_sys::Win32::System::Pipes::{
         CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE,
         PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -322,7 +337,7 @@ fn create_named_pipe(path: &Path) -> io::Result<File> {
     let handle = unsafe {
         CreateNamedPipeW(
             wide.as_ptr(),
-            PIPE_ACCESS_DUPLEX,
+            PIPE_ACCESS_DUPLEX | FILE_FLAG_OVERLAPPED,
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
@@ -340,8 +355,8 @@ fn create_named_pipe(path: &Path) -> io::Result<File> {
 }
 
 #[cfg(windows)]
-fn wait_pipe_connected(file: &File, state: &std::sync::OnceLock<i32>) -> io::Result<()> {
-    match *state.get_or_init(|| {
+fn wait_pipe_connected(file: &File, state: &PipeState) -> io::Result<()> {
+    match *state.connected.get_or_init(|| {
         connect_pipe(file)
             .err()
             .and_then(|e| e.raw_os_error())
@@ -353,20 +368,107 @@ fn wait_pipe_connected(file: &File, state: &std::sync::OnceLock<i32>) -> io::Res
 }
 
 #[cfg(windows)]
+struct OverlappedEvent(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl OverlappedEvent {
+    fn new() -> io::Result<Self> {
+        use windows_sys::Win32::System::Threading::CreateEventW;
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            Err(io::Error::last_os_error())
+        } else {
+            Ok(Self(event))
+        }
+    }
+}
+
+#[cfg(windows)]
+impl Drop for OverlappedEvent {
+    fn drop(&mut self) {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        unsafe { CloseHandle(self.0) };
+    }
+}
+
+#[cfg(windows)]
+fn wait_overlapped(file: &File, overlapped: &windows_sys::Win32::System::IO::OVERLAPPED, transferred: &mut u32) -> io::Result<()> {
+    use windows_sys::Win32::System::IO::GetOverlappedResult;
+    use windows_sys::Win32::System::Threading::{INFINITE, WaitForSingleObject};
+
+    if unsafe { WaitForSingleObject(overlapped.hEvent, INFINITE) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if unsafe { GetOverlappedResult(file.as_raw_handle() as _, overlapped, transferred, 0) } == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(windows)]
 fn connect_pipe(file: &File) -> io::Result<()> {
-    use std::os::windows::io::AsRawHandle;
-    use windows_sys::Win32::Foundation::{ERROR_PIPE_CONNECTED, GetLastError};
+    use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, ERROR_PIPE_CONNECTED, GetLastError};
+    use windows_sys::Win32::System::IO::OVERLAPPED;
     use windows_sys::Win32::System::Pipes::ConnectNamedPipe;
 
-    if unsafe { ConnectNamedPipe(file.as_raw_handle() as _, std::ptr::null_mut()) } != 0 {
+    let event = OverlappedEvent::new()?;
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.hEvent = event.0;
+    if unsafe { ConnectNamedPipe(file.as_raw_handle() as _, &mut overlapped) } != 0 {
         return Ok(());
     }
     let error = unsafe { GetLastError() };
     if error == ERROR_PIPE_CONNECTED {
-        Ok(())
-    } else {
-        Err(io::Error::from_raw_os_error(error as i32))
+        return Ok(());
     }
+    if error != ERROR_IO_PENDING {
+        return Err(io::Error::from_raw_os_error(error as i32));
+    }
+    let mut transferred = 0;
+    wait_overlapped(file, &overlapped, &mut transferred)
+}
+
+#[cfg(windows)]
+fn overlapped_read(file: &File, buf: &mut [u8]) -> io::Result<usize> {
+    use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::ReadFile;
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let event = OverlappedEvent::new()?;
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.hEvent = event.0;
+    let mut transferred = 0;
+    let len = u32::try_from(buf.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "read is too large"))?;
+    if unsafe { ReadFile(file.as_raw_handle() as _, buf.as_mut_ptr(), len, &mut transferred, &mut overlapped) } == 0 {
+        let error = unsafe { GetLastError() };
+        if error != ERROR_IO_PENDING {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        wait_overlapped(file, &overlapped, &mut transferred)?;
+    }
+    Ok(transferred as usize)
+}
+
+#[cfg(windows)]
+fn overlapped_write(file: &File, buf: &[u8]) -> io::Result<usize> {
+    use windows_sys::Win32::Foundation::{ERROR_IO_PENDING, GetLastError};
+    use windows_sys::Win32::Storage::FileSystem::WriteFile;
+    use windows_sys::Win32::System::IO::OVERLAPPED;
+
+    let event = OverlappedEvent::new()?;
+    let mut overlapped = OVERLAPPED::default();
+    overlapped.hEvent = event.0;
+    let mut transferred = 0;
+    let len = u32::try_from(buf.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "write is too large"))?;
+    if unsafe { WriteFile(file.as_raw_handle() as _, buf.as_ptr(), len, &mut transferred, &mut overlapped) } == 0 {
+        let error = unsafe { GetLastError() };
+        if error != ERROR_IO_PENDING {
+            return Err(io::Error::from_raw_os_error(error as i32));
+        }
+        wait_overlapped(file, &overlapped, &mut transferred)?;
+    }
+    Ok(transferred as usize)
 }
 
 // `as_raw_handle` is used through the trait in the shutdown method above; importing it there alone
@@ -386,4 +488,48 @@ fn client_can_connect_before_accept() {
     let mut message = [0; 6];
     client.read_exact(&mut message).unwrap();
     assert_eq!(&message, b"hello!");
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn server_clone_can_write_while_server_reads() {
+    let (mut server, mut client) = IpcStream::pair().unwrap();
+    let mut sink = server.try_clone().unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut byte = [0];
+        let _ = server.read_exact(&mut byte);
+        byte
+    });
+    sink.write_all(b"reply").unwrap();
+    let mut message = [0; 5];
+    client.read_exact(&mut message).unwrap();
+    assert_eq!(&message, b"reply");
+    client.write_all(b"x").unwrap();
+    assert_eq!(reader.join().unwrap(), [b'x']);
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn server_clone_can_write_after_reading_client() {
+    let (mut server, mut client) = IpcStream::pair().unwrap();
+    let mut sink = server.try_clone().unwrap();
+    let (read_tx, read_rx) = std::sync::mpsc::channel();
+    client.write_all(b"query\n").unwrap();
+    let reader = std::thread::spawn(move || {
+        let mut input = [0; 6];
+        server.read_exact(&mut input).unwrap();
+        assert_eq!(&input, b"query\n");
+        read_tx.send(()).unwrap();
+        let mut byte = [0];
+        server.read_exact(&mut byte).unwrap();
+        byte
+    });
+    read_rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    sink.write_all(b"reply").unwrap();
+    let mut message = [0; 5];
+    client.read_exact(&mut message).unwrap();
+    assert_eq!(&message, b"reply");
+    client.write_all(b"x").unwrap();
+    assert_eq!(reader.join().unwrap(), [b'x']);
 }

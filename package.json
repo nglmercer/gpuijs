@@ -1,6 +1,6 @@
 {
   "name": "gpuijs-workspace",
   "private": true,
-  "workspaces": ["js", "npm/*", "examples/*"],
+  "workspaces": ["js", "npm/*", "examples/*", "scripts/windows-smoke"],
   "scripts": { "dev": "bun docs/dev.ts", "docs": "bun docs/build.ts" }
 }
