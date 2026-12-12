@@ -105,6 +105,8 @@ pub enum Call {
     Menu { items: Vec<Item> },
     /// `app.dock.setMenu`.
     Dockmenu { items: Vec<Item> },
+    /// The latest tray state, or null to remove the icon.
+    Tray { tray: u64, state: Option<crate::tray::Spec> },
     /// `menu.popup()`: a context menu at `x`/`y` or the pointer; `menu-closed` answers once it closes.
     Popup {
         req: u64,
@@ -207,7 +209,14 @@ const HOST_ROLES: [&str; 9] = [
 /// window, falling back to the first one still open.
 pub fn init(bridge: &Bridge, cx: &mut App) {
     let bridge = bridge.clone();
-    cx.on_action(move |a: &MenuClick, _| bridge.event(HTML, "menu", json!({ "item": a.id })));
+    // Linux displays the fallback menu in the page. Only accelerator dispatch
+    // reaches this action there, so clicks and key presses stay distinguishable.
+    cx.on_action(move |a: &MenuClick, _| {
+        bridge.event(HTML, "menu", json!({
+            "item": a.id,
+            "triggeredByAccelerator": cfg!(target_os = "linux"),
+        }))
+    });
     cx.on_action(move |a: &MenuRole, cx| {
         let window = cx.active_window().or_else(|| cx.windows().first().copied());
         match a.role.as_str() {
@@ -216,6 +225,9 @@ pub fn init(bridge: &Bridge, cx: &mut App) {
             "hideOthers" => cx.hide_other_apps(),
             "unhide" => cx.unhide_other_apps(),
             "front" => cx.activate(true),
+            "close" if let Some(window) = window.and_then(|w| w.downcast::<crate::Root>()) => {
+                let _ = window.update(cx, |root, window, _| root.window_event("close-request", window));
+            }
             "zoom" if let Some(window) = window => window_op(window, "zoom", &Value::Null, cx),
             "togglefullscreen" if let Some(window) = window => {
                 window_op(window, "toggleFullScreen", &Value::Null, cx)
@@ -251,6 +263,7 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             cx.set_menus(menus);
         }
         Call::Dockmenu { items } => cx.set_dock_menu(menu_items(&items, &mut Vec::new())),
+        Call::Tray { tray, state } => crate::tray::update(tray, state, bridge, cx),
         Call::Popup { req, items, x, y } => {
             // Electron's popup x/y are content coordinates in the target window; gpui's menu
             // takes screen coordinates. `bounds` is the outer frame, so add its titlebar height.
@@ -525,14 +538,24 @@ fn menu_item(item: &Item, keys: &mut Vec<KeyBinding>) -> MenuItem {
         ("separator", _) => return MenuItem::separator(),
         (_, Some("services")) => return MenuItem::os_submenu(label, SystemMenuType::Services),
         ("submenu", _) => {
+            let mut disabled_keys = Vec::new();
             return MenuItem::submenu(Menu {
                 name: label.into(),
-                items: menu_items(&item.submenu, keys),
+                items: menu_items(&item.submenu, if item.enabled { keys } else { &mut disabled_keys }),
             });
         }
         _ => {}
     }
-    let key = item.accelerator.as_deref().and_then(keystroke);
+    let key = item.accelerator.as_deref().filter(|_| item.enabled).and_then(keystroke);
+    // Win32 menus display the shortcut after a tab. GPUI handles dispatch.
+    #[cfg(windows)]
+    let label = match item.accelerator.as_deref() {
+        Some(shortcut) if keystroke(shortcut).is_some() => {
+            let shortcut = shortcut.replace("CmdOrCtrl", "Ctrl").replace("CommandOrControl", "Ctrl");
+            format!("{label}\t{shortcut}")
+        }
+        _ => label,
+    };
     let mut bind = |action: &dyn Action| {
         if let Some(key) = &key {
             // `key` parsed already, so loading it can't fail.
@@ -570,7 +593,7 @@ fn menu_item(item: &Item, keys: &mut Vec<KeyBinding>) -> MenuItem {
     made.checked(item.checked).disabled(!item.enabled)
 }
 
-/// An Electron accelerator (`CmdOrCtrl+Shift+S`) as a gpui keystroke (`cmd-shift-s`), or `None`
+/// An Electron accelerator (`CmdOrCtrl+Shift+S`) as a platform-specific gpui keystroke, or `None`
 /// for one gpui can't bind.
 pub fn keystroke(accelerator: &str) -> Option<String> {
     let parts: Vec<&str> = accelerator.split('+').collect();
@@ -578,7 +601,8 @@ pub fn keystroke(accelerator: &str) -> Option<String> {
     let mut out = Vec::new();
     for m in modifiers {
         out.push(match m.trim().to_ascii_lowercase().as_str() {
-            "command" | "cmd" | "commandorcontrol" | "cmdorctrl" | "super" | "meta" => "cmd",
+            "commandorcontrol" | "cmdorctrl" => if cfg!(target_os = "macos") { "cmd" } else { "ctrl" },
+            "command" | "cmd" | "super" | "meta" => "cmd",
             "control" | "ctrl" => "ctrl",
             "alt" | "option" | "altgr" => "alt",
             "shift" => "shift",
@@ -771,7 +795,7 @@ fn dialog_file_types(options: &Value) -> Vec<String> {
 const ERROR_BOX_NOT_SHOWN_ERROR: &str = "showErrorBox could not be displayed: no open window, and \
     no zenity or kdialog found to show it on; the error was written to stderr instead";
 
-/// The last-resort command for a windowless `showErrorBox` on Linux/Windows, given the resolved
+/// The last-resort command for a windowless `showErrorBox` on Linux, given the resolved
 /// `zenity`/`kdialog` paths (zenity preferred, as listed in the docs): its program and arguments.
 /// `None` when neither tool is available — the caller then falls back to stderr rather than
 /// pretending the box was shown. Pure, so the choice and each tool's argument shape are testable
@@ -837,7 +861,7 @@ fn find_on_path(program: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Best-effort last resort for `dialog.showErrorBox` with no open window on Linux/Windows (macOS
+/// Best-effort last resort for `dialog.showErrorBox` with no open window on Linux (macOS
 /// has a windowless alert, and a windowed call prompts in its window): spawn zenity or kdialog,
 /// when one is on `PATH`, detached with the error text, reaping it on a side thread so it does
 /// not outstay as a zombie. Returns whether anything was actually handed to the desktop; when it
@@ -921,6 +945,7 @@ fn dialog(
         }
         "save" => {
             let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
                 .map(PathBuf::from)
                 .unwrap_or_default();
             let (dir, suggested) = dialog_save_target(options, &home);
@@ -992,19 +1017,19 @@ fn dialog(
                             rx
                         }),
                 )
-            } else if cfg!(target_os = "macos") {
-                // Electron's windowless form is an app-modal alert: macOS has one (NSAlert).
+            } else if cfg!(any(target_os = "macos", windows)) {
+                // App-modal NSAlert or an ownerless Windows task dialog.
                 Some(cx.prompt(level, &message, detail.as_deref(), &buttons))
             } else if error_box {
                 // No window to prompt in, and gpui's windowless prompt has no implementation
-                // on Linux/Windows: spawn zenity/kdialog detached if one is available, else
+                // on Linux: spawn zenity/kdialog detached if one is available, else
                 // last-resort stderr — and say which happened in the reply (an `error` when
                 // nothing was displayed), never resolving as if the box had been dismissed.
                 let shown = spawn_error_box_fallback(&title, &message);
                 reply(error_box_fallback_reply(shown));
                 None
             } else {
-                // gpui's windowless prompt has no implementation on Linux/Windows and would
+                // gpui's windowless prompt has no implementation on Linux and would
                 // silently answer the first button; answer the cancel button instead, as if
                 // the user had pressed Esc.
                 eprintln!("[gpuijs] showMessageBox with no open window: answering the cancel button");
@@ -1101,8 +1126,11 @@ mod tests {
     fn accelerators_become_keystrokes() {
         assert_eq!(
             keystroke("CmdOrCtrl+Shift+S").as_deref(),
-            Some("cmd-shift-s")
+            Some(if cfg!(target_os = "macos") { "cmd-shift-s" } else { "ctrl-shift-s" })
         );
+        let quit = if cfg!(target_os = "macos") { "cmd-q" } else { "ctrl-q" };
+        assert_eq!(keystroke("CmdOrCtrl+Q").as_deref(), Some(quit));
+        assert_eq!(keystroke("CommandOrControl+Q").as_deref(), Some(quit));
         assert_eq!(keystroke("Alt+F4").as_deref(), Some("alt-f4"));
         assert_eq!(keystroke("Command+Return").as_deref(), Some("cmd-enter"));
         assert_eq!(keystroke("Ctrl+Plus").as_deref(), Some("ctrl-+"));

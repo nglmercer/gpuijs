@@ -1,12 +1,13 @@
 # Quick start
 
-This page takes you from an empty directory to a running app, and then to a packaged `.app`.
+This page takes you from an empty directory to a running app, and then to a packaged application.
 
 ## Requirements
 
 | Tool | Why |
 | --- | --- |
 | **macOS** (Apple silicon or Intel) | The host draws with Metal and uses AppKit for windows, menus and dialogs. |
+| **Windows 10 (22H2) or Windows 11 x64** | Use x64 Bun and a Direct3D 11 driver. See [Windows packaging](shipping.html#windows). |
 | **[Bun](https://bun.sh)** (1.2 or later; gpuijs is developed on 1.4) | Runs the app, bundles it and compiles its CSS. |
 
 The native host comes prebuilt from npm, so you don't need Rust. To build gpuijs itself, see [From source](#from-source).
@@ -171,7 +172,7 @@ open .gpuijs/hello.app
 
 ## From source
 
-To work on gpuijs itself or run the examples, build the host from a checkout. You also need **[Rust](https://rustup.rs)** (2024 edition, stable) and the **Xcode Command Line Tools** (`xcode-select --install`) for the Metal shader compiler.
+To work on gpuijs itself or run the examples, build the host from a checkout. You also need **[Rust](https://rustup.rs)** (2024 edition, stable) and the platform build tools. Windows uses Visual Studio Build Tools with Desktop development with C++, the Windows SDK and the MSVC Rust toolchain. macOS uses the **Xcode Command Line Tools** (`xcode-select --install`) for the Metal shader compiler.
 
 gpuijs is a Bun workspace (the `js` package plus the examples) next to a Cargo crate (the host). From the root of the checkout:
 

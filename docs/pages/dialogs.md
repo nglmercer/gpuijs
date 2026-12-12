@@ -70,7 +70,7 @@ if (response === 0) deleteNote()
 
 It resolves to `{ response: number, checkboxChecked: false }`, where `response` is the index of the button clicked (or `defaultId`'s/cancel button's index when Enter/Escape answered). `checkboxChecked` is always `false`: `checkboxLabel`/`checkboxChecked`, `icon` and `noLink` are not implemented, because gpui's prompt carries only the button index back.
 
-With a window — the one passed, or the first open window when none is passed — the prompt is that window's: a native alert on macOS and Windows, and on Linux gpui's own modal prompt (message, detail and buttons; Enter and Escape work, there are no level icons). The `defaultId` button is the Enter default on all three platforms. **Without any open window** there is nothing to prompt in on Linux or Windows: the call resolves at once with the cancel button's index (see `cancelId`, else the first button) and logs a line to stderr, rather than silently answering the first button. macOS still shows its app-modal alert in that case. Pass a `Window` on Linux and Windows if the answer matters. (`showErrorBox` is the exception to this paragraph — see below.)
+With a window — the one passed, or the first open window when none is passed — the prompt is that window's: a native alert on macOS and Windows, and on Linux gpui's own modal prompt (message, detail and buttons; Enter and Escape work, there are no level icons). The `defaultId` button is the Enter default on all three platforms. **Without any open window** there is nothing to prompt in on Linux: the call resolves at once with the cancel button's index (see `cancelId`, else the first button) and logs a line to stderr, rather than silently answering the first button. macOS shows its app-modal alert and Windows shows an ownerless task dialog. Pass a `Window` on Linux if the answer matters. (`showErrorBox` is the exception to this paragraph — see below.)
 
 ### `showErrorBox`
 
@@ -80,7 +80,7 @@ await dialog.showErrorBox("Save failed", "The disk is full.")
 
 Electron's error box: an `error`-type message box with a single OK button showing `content`. Ours returns a Promise that resolves once it is dismissed (Electron's is synchronous); await it or ignore it. `title` is passed through but, as with `showMessageBox`'s `title`, it is not displayed by the windowed prompt on Linux or macOS — the content is the text shown.
 
-**With no open window at all** on Linux or Windows there is no window to prompt in, and an error box that resolves as if shown would be a silent failure — its whole purpose is last-resort display. So instead the host looks for `zenity`, then `kdialog`, on `PATH` and spawns the first it finds detached with `--error` and (when non-empty) `--title`: the promise resolves as soon as it is spawned, not when the tool's dialog is dismissed, because a detached dialog gives no answer to wait for. If neither tool is available (or spawning it fails), nothing is displayed: the host writes prominent `[gpuijs] showErrorBox: …` lines with the title and content to stderr, and the promise **rejects** with an error saying so — catch it and log it yourself if the stderr text is not enough. A windowed call, and the windowless macOS alert, are unaffected and resolve on dismissal as above. This fallback is best-effort last-resort UX, not a guaranteed channel; pass a `Window` if the error must be seen.
+**With no open window at all** on Linux there is no window to prompt in, and an error box that resolves as if shown would be a silent failure — its whole purpose is last-resort display. So instead the host looks for `zenity`, then `kdialog`, on `PATH` and spawns the first it finds detached with `--error` and (when non-empty) `--title`: the promise resolves as soon as it is spawned, not when the tool's dialog is dismissed, because a detached dialog gives no answer to wait for. If neither tool is available (or spawning it fails), nothing is displayed: the host writes prominent `[gpuijs] showErrorBox: …` lines with the title and content to stderr, and the promise **rejects** with an error saying so — catch it and log it yourself if the stderr text is not enough. A windowed call, and the windowless macOS and Windows alerts, are unaffected and resolve on dismissal as above. This fallback is best-effort last-resort UX, not a guaranteed channel; pass a `Window` if the error must be seen.
 
 ### Not provided
 
@@ -110,7 +110,7 @@ console.log(app.getName())
 | --- | --- |
 | `app.name`, `app.getName()` | The app's name. See [Project structure](project.html#package-json). |
 | `app.setName(name)` | Changes the name used for later menu labels and `getName()` |
-| `app.getPath(name)` | macOS paths for `home`, `temp`, `appData`, `userData`, `cache`, `logs`, `documents`, `downloads`, `desktop`, `music`, `pictures` and `videos` |
+| `app.getPath(name)` | Platform paths for `home`, `temp`, `appData`, `userData`, `cache`, `logs`, `documents`, `downloads`, `desktop`, `music`, `pictures` and `videos` |
 | `app.quit()` | Quits the app |
 | `app.hide()` | Hides the app (⌘H) |
 | `app.show()`, `app.focus()` | Activates the app and brings it to the front |

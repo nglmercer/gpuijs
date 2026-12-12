@@ -28,15 +28,15 @@ pub(super) fn paints_nothing(s: &StyleRefinement) -> bool {
             .all(|v| v.as_ref().is_none_or(|v| v.iter().all(|sh| sh.color.a == 0.0)))
 }
 
-/// The `position: fixed` boxes under `id` (`fixed` is `None` for one not shown), in document order
-/// with the z-index each one's layer stacks by. One inside another is still placed against the
-/// window and unclipped, but stacks in that one's context, just before it: a modal's backdrop
-/// above the page and under its panel.
-/// shortcut: a nested fixed box paints under all of its ancestor's content, even what precedes it.
-pub(super) fn fixed_order(
+/// Fixed descendants share their outer layer's priority. A painted backdrop must precede
+/// its nested fixed panel in both paint and hit order. A transparent wrapper can instead
+/// contain a fixed backdrop and an in-flow panel: paint that panel after the backdrop.
+/// shortcut: the wrapper's in-flow content is grouped together as a single draw.
+fn fixed_order(
     id: u64,
     outer: Option<i32>,
     fixed: &dyn Fn(u64) -> Option<bool>,
+    transparent: &dyn Fn(u64) -> bool,
     z_of: &dyn Fn(u64) -> Option<i32>,
     children_of: &dyn Fn(u64) -> Vec<u64>,
     out: &mut Vec<(u64, i32)>,
@@ -48,10 +48,14 @@ pub(super) fn fixed_order(
         true => Some(outer.unwrap_or_else(|| layer_z(id, z_of, children_of))),
         false => outer,
     };
-    for kid in children_of(id) {
-        fixed_order(kid, z, fixed, z_of, children_of, out);
+    let wrapper = is_fixed && transparent(id);
+    if let (true, Some(z)) = (is_fixed && !wrapper, z) {
+        out.push((id, z));
     }
-    if let (true, Some(z)) = (is_fixed, z) {
+    for kid in children_of(id) {
+        fixed_order(kid, z, fixed, transparent, z_of, children_of, out);
+    }
+    if let (true, Some(z)) = (wrapper, z) {
         out.push((id, z));
     }
 }
@@ -115,7 +119,11 @@ impl Root {
         let z_of = |id: u64| self.styles.get(&id).and_then(|c| c.z_index);
         let children_of = |id: u64| self.tree.get(id).children.clone();
         let mut order = Vec::new();
-        fixed_order(HTML, None, &fixed, &z_of, &children_of, &mut order);
+        let transparent = |id| {
+            let c = &self.styles[&id];
+            paints_nothing(self.target(id, c))
+        };
+        fixed_order(HTML, None, &fixed, &transparent, &z_of, &children_of, &mut order);
         let ids: IdSet = order.iter().map(|&(id, _)| id).collect();
         *self.fixed_wrappers.borrow_mut() = order
             .iter()
@@ -260,7 +268,7 @@ mod tests {
     }
 
     #[test]
-    fn nested_fixed_boxes_stack_just_before_their_fixed_ancestor() {
+    fn a_fixed_backdrop_stays_behind_its_panel_in_both_nesting_patterns() {
         // TailAdmin's modal: 1 > (2 page, 3 fixed z-99999 > (4 fixed backdrop, 5 panel)), 6 fixed,
         // 7 hidden fixed.
         let fixed = |id| match id {
@@ -275,7 +283,12 @@ mod tests {
             _ => vec![],
         };
         let mut order = Vec::new();
-        fixed_order(1, None, &fixed, &z_of, &children_of, &mut order);
+        fixed_order(1, None, &fixed, &|id| id == 3, &z_of, &children_of, &mut order);
         assert_eq!(order, [(4, 99999), (3, 99999), (6, 0)]);
+
+        // A painted backdrop (3) with a fixed, percentage-centered panel (4).
+        order.clear();
+        fixed_order(1, None, &fixed, &|_| false, &z_of, &children_of, &mut order);
+        assert_eq!(order, [(3, 99999), (4, 99999), (6, 0)]);
     }
 }

@@ -1,13 +1,13 @@
 # Packaging
 
-`gpuijs build` turns an app directory into a self-contained package — a `.app` bundle on macOS, a portable directory on Linux. The user doesn't need Bun, Node or Rust installed.
+`gpuijs build` turns an app directory into a self-contained package — a `.app` bundle on macOS, a portable directory on Linux and Windows. The user doesn't need Bun, Node or Rust installed.
 
 ```sh
 bunx gpuijs build .                                                   # unsigned, for this machine
 bunx gpuijs build . --sign "Developer ID Application: Jane Doe (TEAMID)"   # macOS only
 ```
 
-The result is `<app-dir>/.gpuijs/<Name>.app` on macOS, `<app-dir>/.gpuijs/<Name>-linux-<arch>` on Linux.
+The result is `<app-dir>/.gpuijs/<Name>.app` on macOS, `<app-dir>/.gpuijs/<Name>-linux-<arch>` on Linux, or `<app-dir>/.gpuijs/<Name>-windows-x64` on Windows.
 
 ## Name, identifier and version
 
@@ -42,6 +42,39 @@ With that declaration, LaunchServices routes `myapp://…` clicks to the app: a 
 To add schemes by hand instead, put a `CFBundleURLTypes` array in `Contents/Info.plist` after building and re-sign the bundle.
 
 The window's size, minimum size and title bar style come from `new Window(...)` in your code, as in development.
+
+## Windows
+
+The target is Windows 10 (22H2) and Windows 11 on x64 with Direct3D 11. Native ARM64 packages are unavailable. Use x64 Bun and keep optional dependencies enabled so the package manager installs `@gpuijs/win32-x64` with `@gpuijs/core`. Until matching releases are published, build from the checkout.
+
+`bunx gpuijs build .` produces a portable directory. Start `bin/<Name>.exe` or the top-level `<Name>.cmd` launcher. Ship that directory intact, including `Resources/app.exe`, `gpuijs.json`, compiled CSS and any native modules and public files. The build provides no installer, signing or protocol registration. Windows stores app data in `%APPDATA%\<id>`, cached files in `%LOCALAPPDATA%\<id>` and sidecar output in `%LOCALAPPDATA%\<id>\Logs\<Name>.log`.
+
+### Build and verify the Windows package
+
+Use PowerShell 7 in a checkout with x64 Bun, npm, stable Rust for `x86_64-pc-windows-msvc`, Visual Studio C++ Build Tools and a Windows SDK. For a release build, set `GPUI_FXC_PATH` to the SDK's x64 `fxc.exe` if it is outside the search path.
+
+```powershell
+bun install --frozen-lockfile
+cargo test --locked --release
+cargo build --locked --release --bin gpuijs
+./scripts/pack-windows.ps1
+```
+
+The Windows CI job runs these checks. The script packs both npm tarballs into `target/windows-pack`, installs a Vue app in a temporary directory using the local tarballs and checks the packaged host against the compiled executable. It prints the app directory. The Windows platform tarball is the release artifact. Publish it at the version named in the core optional dependencies before releasing core.
+
+In an interactive Windows desktop, change into the printed directory and run both launch paths, closing the first window before starting the second.
+
+```powershell
+bun node_modules/@gpuijs/core/bin/gpuijs.js dev .
+& .\.gpuijs\gpuijs-windows-smoke-windows-x64\bin\gpuijs-windows-smoke.exe
+```
+
+For both launches, verify the following.
+
+1. Type into the input, select all with Ctrl+A and replace the text. The echo should follow each edit.
+2. Click the counter twice. Its color should change from blue to green and back, and the count should reach two. Clicking beside it should leave the count unchanged. Right-click the counter and choose Reset.
+3. Choose File → Open, cancel and check the Canceled result. Press Ctrl+O or use Choose text file, select a text file and check that its path appears.
+4. Resize, minimize and restore the window. Verify the controls repaint and still respond. With notifications enabled, click Notify and select the toast to focus the app.
 
 ## What's in the Linux package
 
@@ -127,10 +160,9 @@ Zip the stapled app (`ditto -c -k --keepParent`) or put it on a disk image (`hdi
 - **App icons.** No `.icns` is generated yet. Add one yourself as `Contents/Resources/AppIcon.icns`, add `CFBundleIconFile` to `Info.plist`, and re-sign.
 - **Universal binaries.** The host is built for the machine's architecture. For Apple silicon and Intel, build on each, or build the host with `--target` and `lipo`, and point `GPUIJS_HOST` at the result.
 - **Auto-update, file associations** and other `Info.plist` keys. Add them by hand after building, and re-sign. (URL schemes are the `gpuijs.protocols` exception above.)
-- **Windows.**
 
 ## Build options
 
 | Variable | Effect |
 | --- | --- |
-| `GPUIJS_HOST` | Package this host binary instead of the installed `@gpuijs/darwin-*` one (or, in a gpuijs checkout, a fresh `cargo build --release`) |
+| `GPUIJS_HOST` | Package this host binary instead of the installed platform package (or, in a gpuijs checkout, a fresh `cargo build --release`) |

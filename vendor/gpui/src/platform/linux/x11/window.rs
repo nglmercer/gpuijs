@@ -260,6 +260,8 @@ pub struct X11WindowState {
     x_root_window: xproto::Window,
     pub(crate) counter_id: sync::Counter,
     pub(crate) last_sync_counter: Option<sync::Int64>,
+    // gpuijs patch: acknowledge a configured resize only after drawing its new surface.
+    configured_counter: Option<sync::Int64>,
     bounds: Bounds<Pixels>,
     scale_factor: f32,
     renderer: BladeRenderer,
@@ -708,6 +710,7 @@ impl X11WindowState {
                 edge_constraints: None,
                 counter_id: sync_request_counter,
                 last_sync_counter: None,
+                configured_counter: None,
             })
         });
 
@@ -1120,8 +1123,18 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
+    fn acknowledge_resize(&self, state: &mut X11WindowState) -> anyhow::Result<()> {
+        if let Some(value) = state.configured_counter.take() {
+            check_reply(
+                || "X11 sync SetCounter failed.",
+                sync::set_counter(&self.xcb, state.counter_id, value),
+            )?;
+        }
+        Ok(())
+    }
+
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
-        let mut resize_args = None;
+        let resize_args;
         let is_move;
         {
             let mut state = self.state.borrow_mut();
@@ -1161,25 +1174,22 @@ impl X11WindowStatePtr {
             state.bounds = bounds;
 
             let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
-            if true {
-                state.renderer.update_drawable_size(size(
-                    DevicePixels(gpu_size.width as i32),
-                    DevicePixels(gpu_size.height as i32),
-                ));
-                resize_args = Some((state.content_size(), state.scale_factor));
-            }
+            state.renderer.update_drawable_size(size(
+                DevicePixels(gpu_size.width as i32),
+                DevicePixels(gpu_size.height as i32),
+            ));
+            resize_args = (state.content_size(), state.scale_factor);
             if let Some(value) = state.last_sync_counter.take() {
-                check_reply(
-                    || "X11 sync SetCounter failed.",
-                    sync::set_counter(&self.xcb, state.counter_id, value),
-                )?;
+                state.configured_counter = Some(value);
+            }
+            if !state.visible_reported {
+                self.acknowledge_resize(&mut state)?;
             }
         }
 
         let mut callbacks = self.callbacks.borrow_mut();
-        if let Some((content_size, scale_factor)) = resize_args
-            && let Some(ref mut fun) = callbacks.resize
-        {
+        let (content_size, scale_factor) = resize_args;
+        if let Some(ref mut fun) = callbacks.resize {
             fun(content_size, scale_factor)
         }
 
@@ -1238,6 +1248,9 @@ impl X11WindowStatePtr {
             let mut state = self.state.borrow_mut();
             let changed = state.visible_reported != visible;
             state.visible_reported = visible;
+            if !visible {
+                self.acknowledge_resize(&mut state).log_err();
+            }
             changed
         };
         if changed && let Some(ref mut fun) = self.callbacks.borrow_mut().visibility_change {
@@ -1709,14 +1722,13 @@ impl PlatformWindow for X11Window {
     fn draw(&self, scene: &Scene) {
         let mut inner = self.0.state.borrow_mut();
         inner.renderer.draw(scene, None);
+        self.0.acknowledge_resize(&mut inner).log_err();
     }
 
     fn draw_with_completion(&self, scene: &Scene, completion: crate::profile::FrameCompletion) {
-        self.0
-            .state
-            .borrow_mut()
-            .renderer
-            .draw(scene, Some(completion));
+        let mut inner = self.0.state.borrow_mut();
+        inner.renderer.draw(scene, Some(completion));
+        self.0.acknowledge_resize(&mut inner).log_err();
     }
 
     fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {

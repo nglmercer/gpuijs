@@ -1,10 +1,12 @@
 use std::{
+    sync::Arc,
     thread::{ThreadId, current},
     time::Duration,
 };
 
 use async_task::Runnable;
 use flume::Sender;
+use parking_lot::Mutex;
 use util::ResultExt;
 use windows::{
     System::Threading::{
@@ -45,25 +47,43 @@ impl WindowsDispatcher {
     }
 
     fn dispatch_on_threadpool(&self, runnable: Runnable) {
-        let handler = {
-            let mut task_wrapper = Some(runnable);
-            WorkItemHandler::new(move |_| {
-                task_wrapper.take().unwrap().run();
-                Ok(())
-            })
-        };
-        ThreadPool::RunWithPriorityAsync(&handler, WorkItemPriority::High).log_err();
+        let task = Arc::new(Mutex::new(Some(runnable)));
+        let pending = task.clone();
+        let handler = WorkItemHandler::new(move |_| {
+            let runnable = pending.lock().take();
+            if let Some(runnable) = runnable {
+                runnable.run();
+            }
+            Ok(())
+        });
+        if ThreadPool::RunWithPriorityAsync(&handler, WorkItemPriority::High).is_err() {
+            if let Some(runnable) = task.lock().take() {
+                std::thread::spawn(move || runnable.run());
+            }
+        }
     }
 
     fn dispatch_on_threadpool_after(&self, runnable: Runnable, duration: Duration) {
-        let handler = {
-            let mut task_wrapper = Some(runnable);
-            TimerElapsedHandler::new(move |_| {
-                task_wrapper.take().unwrap().run();
-                Ok(())
-            })
-        };
-        ThreadPoolTimer::CreateTimer(&handler, duration.into()).log_err();
+        // gpuijs patch: when WinRT timer creation fails, dropping the last Runnable
+        // cancels the Task while a foreground frame is awaiting it. Run it once on
+        // a sleeping worker in that case, keeping the UI thread responsive.
+        let task = Arc::new(Mutex::new(Some(runnable)));
+        let pending = task.clone();
+        let handler = TimerElapsedHandler::new(move |_| {
+            let runnable = pending.lock().take();
+            if let Some(runnable) = runnable {
+                runnable.run();
+            }
+            Ok(())
+        });
+        if ThreadPoolTimer::CreateTimer(&handler, duration.into()).is_err() {
+            if let Some(runnable) = task.lock().take() {
+                std::thread::spawn(move || {
+                    std::thread::sleep(duration);
+                    runnable.run();
+                });
+            }
+        }
     }
 }
 

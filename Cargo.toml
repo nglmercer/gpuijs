@@ -18,10 +18,21 @@ serde_json = "1.0.154"
 static-self = "=0.1.2"
 unicode-segmentation = "1.13.3"
 
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.61", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+windows-registry = "0.5"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+] }
+
 # Desktop notifications (src/notify.rs): the freedesktop Notifications service on the session
 # bus. Same zbus version vendored gpui's ashpd portals already pull in transitively on Linux.
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
+ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
 
 # AVFoundation playback for <video> and <audio> (src/media.rs), with the crates gpui uses for it.
 [target.'cfg(target_os = "macos")'.dependencies]

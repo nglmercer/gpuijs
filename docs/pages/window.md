@@ -70,7 +70,7 @@ The window opens centered on the main display. `GPUIJS_WINDOW_SIZE=WxH` override
 | `isVisible()` | `false` after `hide()` or close, otherwise `true` (a minimized window is still "visible" in this sense; use `isMinimized()`). `focus()` re-showing a hidden window makes it `true` again, as `show()` does |
 | `setAlwaysOnTop(flag)` | Keeps the window above normal windows |
 | `isAlwaysOnTop()` | The flag last set |
-| `close()` | Closes the window |
+| `close()` | Requests a close. A `close` listener can cancel it. |
 | `destroy()` | Closes it without a chance to cancel, as in Electron |
 | `getBounds()` | `{ x, y, width, height }` |
 | `getSize()` | `[width, height]` |
@@ -105,14 +105,14 @@ State queries (`isMaximized`, `isMinimized`, `isFullScreen`, `isFocused`, `isVis
 | `maximize`, `unmaximize` | The maximized state changed |
 | `minimize`, `restore` | The window was minimized, or restored from a minimize |
 | `enter-full-screen`, `leave-full-screen` | Full screen was entered or left |
-| `show`, `hide` | The window was shown or withdrawn: `show()`/`hide()` took effect, and so does a re-show that bypasses them (`focus()` on a hidden window, a notification click activating it) — that fires `show` where the host reports the window's shown state (Linux/X11; elsewhere `show()`/`hide()` are tracked in JS). Minimizing is not a `hide`, and being covered by other windows or left by a workspace switch fires neither. |
-| `close` | The window is closing. The listener gets an event with a no-op `preventDefault()`, because closing can't be cancelled yet. |
-| `closed` | Right after `close` |
+| `show`, `hide` | The window was shown or withdrawn: `show()`/`hide()` took effect, and so does a re-show that bypasses them (`focus()` on a hidden window, a notification click activating it) — that fires `show` where the host reports the window's shown state (Linux and Windows). Minimizing is not a `hide`, and being covered by other windows or left by a workspace switch fires neither. |
+| `close` | A title-bar close, a menu close or `win.close()` requested closure. Call `event.preventDefault()` synchronously to cancel it and keep the window mounted. See [Close to tray](menus.html#close-to-tray). |
+| `closed` | The host removed the window. Canceling a close never emits this event. |
 
 Platform notes, honestly: the host reports what the platform tells it, and platforms differ.
 
 - **Linux/X11** reports all of the above: position, minimized state (the WM's `_NET_WM_STATE_HIDDEN`) and state changes, whether the window manager or `minimize()`/`restore()` caused them. `setPosition`, `hide` and `setAlwaysOnTop` also take effect there, and the host reports the shown/withdrawn state behind `show`/`hide`/`isVisible()`, so re-showing a hidden window with `focus()` fires `show`.
-- **Linux/Wayland**: compositors don't tell clients their position or minimized state, so `getPosition()`/`getBounds()` report `x`/`y` as `0`, no `move` event fires, and `isMinimized()` stays `false` with no `minimize`/`restore` events (`minimize()` still asks the compositor to minimize). `setPosition`, `hide()` and `setAlwaysOnTop()` likewise have no protocol to take effect through and are no-ops there. Maximized/full-screen state does arrive with xdg configure events.
+- **Linux/Wayland**: compositors don't tell clients their position or minimized state, so `getPosition()`/`getBounds()` report `x`/`y` as `0`, no `move` event fires, and `isMinimized()` stays `false` with no `minimize`/`restore` events (`minimize()` still asks the compositor to minimize). `setPosition` and `setAlwaysOnTop()` have no effect. `hide()` unmaps the surface and `show()` maps it again. The compositor decides whether to grant focus. Maximized/full-screen state does arrive with xdg configure events.
 - **macOS**: `setPosition`, `hide` and `setAlwaysOnTop` are carried out by the native window, and `minimize()` miniaturizes it, but GPUI doesn't surface miniaturize notifications, so `isMinimized()` stays `false` and no `minimize`/`restore` event fires there yet.
 
 ```tsx

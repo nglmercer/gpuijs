@@ -87,6 +87,18 @@ test("a failed show fires `error` once and closes the instance", async () => {
   expect(sent.at(-1)).toMatchObject({ t: "notification", op: "show" });
 });
 
+test("an asynchronous native display failure finishes the notification once", async () => {
+  const events: string[] = [];
+  const n = new Notification("Delivery failed");
+  n.addEventListener("error", () => events.push("error"));
+  n.addEventListener("close", () => events.push("close"));
+  shown(sent.at(-1));
+  await tick();
+  hostEvent({ window: 1, type: "notification", nid: n._id, name: "error" });
+  n.close();
+  expect(events).toEqual(["error"]);
+});
+
 test("close() asks the host to dismiss and fires `close` once (reason 3), even if the daemon echoes it", async () => {
   const events: unknown[] = [];
   const n = new Notification("Dismiss me");
@@ -192,9 +204,9 @@ test("reassigning an on* handler replaces it; null clears it", async () => {
 });
 
 test("env.ts installs Notification as a global", async () => {
-  const env = new URL("../env/env.ts", import.meta.url).pathname;
+  const env = new URL("../env/env.ts", import.meta.url).href;
   const p = Bun.spawnSync([
-    "bun",
+    process.execPath,
     "-e",
     `await import(${JSON.stringify(env)});
      const heard: unknown[] = [];

@@ -8,7 +8,7 @@ import { Window, attachHost, hostEvent } from "../native/native.ts";
 import { createRenderer } from "../dom/renderer.ts";
 import { setMetrics } from "../dom/text.ts";
 
-export { ClipboardItem, Menu, MenuItem, Notification, Window, app, clipboard, dialog } from "../native/native.ts";
+export { ClipboardItem, Menu, MenuItem, Notification, Tray, Window, app, clipboard, dialog } from "../native/native.ts";
 export { assetPath, fetchAsset } from "../env/assets.ts";
 export { trackStops } from "../dom/renderer.ts";
 export { measureText } from "../dom/text.ts";
@@ -90,7 +90,8 @@ function connectOnce() {
       const id = msg.window ?? 1;
       const target = windows.get(id);
       const closing = msg.type === "window" && msg.name === "close";
-      // Mark it closed before `close`/`closed` listeners run: a listener's last state update is
+      // Only a confirmed close (never a cancelable close-request) tears down the renderer.
+      // Mark it closed before `closed` listeners run: a listener's last state update is
       // dropped too, rather than opening an empty native window again.
       if (closing) {
         closed.add(id);
@@ -128,7 +129,7 @@ function open(windowOptions: WindowOptions = {}, id = 1) {
   state.preWindowFrames.length = 0;
 }
 
-const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "popup", "dialog", "notification", "clipboard", "protocol"]);
+const SHELL_MESSAGES = new Set(["app", "menu", "dockmenu", "tray", "popup", "dialog", "notification", "clipboard", "protocol"]);
 
 function toHost(msg: AppFrame) {
   // Shell calls do not open a window: after the last one closes, `app.quit()` must not recreate one.

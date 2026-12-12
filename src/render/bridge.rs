@@ -2,8 +2,9 @@
 
 use std::cell::Cell;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::rc::Rc;
+
+use crate::ipc::IpcStream;
 
 use serde_json::json;
 
@@ -13,9 +14,11 @@ use serde_json::json;
 pub struct Bridge(std::sync::mpsc::Sender<String>, Rc<Cell<bool>>, u64);
 
 /// Events that aren't input: JS sends no `settled` for them (see `Msg::Settled`).
-const NOT_INPUT: [&str; 19] = [
+const NOT_INPUT: [&str; 22] = [
     "frame",
     "resize",
+    "viewportscale",
+    "textarea-resize",
     "scroll",
     "benchQuery",
     "benchSettle",
@@ -23,6 +26,7 @@ const NOT_INPUT: [&str; 19] = [
     "appearance",
     "focusmodality",
     "menu",
+    "tray",
     "menu-closed",
     "dialog",
     "clipboard",
@@ -36,7 +40,7 @@ const NOT_INPUT: [&str; 19] = [
 ];
 
 /// The writer thread behind a `Bridge`: drains queued lines onto JS's socket.
-fn spawn_writer(rx: std::sync::mpsc::Receiver<String>, mut stream: UnixStream) {
+fn spawn_writer(rx: std::sync::mpsc::Receiver<String>, mut stream: IpcStream) {
     std::thread::spawn(move || {
         for line in rx {
             if let Err(e) = writeln!(stream, "{line}") {
@@ -50,7 +54,7 @@ impl Bridge {
     /// An already-attached bridge (the tests' socket pairs); production uses
     /// `deferred` so the event loop need not wait for JS to connect.
     #[allow(dead_code)]
-    pub fn new(stream: UnixStream) -> Self {
+    pub fn new(stream: IpcStream) -> Self {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
         spawn_writer(rx, stream);
         Bridge(tx, Rc::default(), 1)
@@ -64,9 +68,9 @@ impl Bridge {
     /// an app whose first window is opened by the `open-url` listener itself:
     /// host waiting for the connection, connection waiting for the window,
     /// window waiting for the URL.
-    pub fn deferred() -> (Self, std::sync::mpsc::Sender<UnixStream>) {
+    pub fn deferred() -> (Self, std::sync::mpsc::Sender<IpcStream>) {
         let (tx, rx) = std::sync::mpsc::channel::<String>();
-        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<UnixStream>();
+        let (stream_tx, stream_rx) = std::sync::mpsc::channel::<IpcStream>();
         std::thread::spawn(move || {
             // Blocks until the accept thread hands over JS's connection (or
             // every sender drops, when there will never be one).
@@ -113,14 +117,14 @@ impl Bridge {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
 
     #[test]
     fn deferred_bridge_queues_until_the_socket_attaches() {
-        use super::Bridge;
         use std::io::{BufRead, BufReader};
         // A cold deep link can be delivered before JS has connected: the line
         // must queue host-side and flush, in order, once the socket attaches.
-        let (host_end, js_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (host_end, js_end) = crate::ipc::IpcStream::pair().unwrap();
         js_end.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
         let (bridge, attach) = Bridge::deferred();
         bridge.event(1, "open-url", serde_json::json!({ "url": "myapp://open" }));
@@ -129,5 +133,20 @@ mod tests {
         BufReader::new(js_end).read_line(&mut line).unwrap();
         assert!(line.contains("\"type\":\"open-url\""), "{line}");
         assert!(line.contains("\"url\":\"myapp://open\""), "{line}");
+    }
+
+    #[test]
+    fn layout_notifications_do_not_leave_input_pending() {
+        let (host, _client) = IpcStream::pair().unwrap();
+        let bridge = Bridge::new(host);
+        for kind in ["viewportscale", "textarea-resize"] {
+            bridge.event(1, kind, json!({}));
+            assert!(!bridge.unsettled());
+        }
+        bridge.event(1, "keydown", json!({}));
+        bridge.event(1, "viewportscale", json!({}));
+        assert!(bridge.unsettled());
+        bridge.settled();
+        assert!(!bridge.unsettled());
     }
 }

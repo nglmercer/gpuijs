@@ -178,7 +178,7 @@ pub struct Root {
     rects: Rc<RefCell<layout::LayoutRects>>,
     /// JS is blocked until the next layout's rects come through `sync_pipe`.
     sync_pending: Option<u64>,
-    sync_pipe: Rc<RefCell<std::fs::File>>,
+    sync_pipe: Rc<RefCell<crate::ipc::IpcStream>>,
     /// Query containers' laid-out sizes, which `@container` rules read.
     container_sizes: Rc<RefCell<IdMap<(f32, f32)>>>,
     /// Transformed ancestors of fixed boxes, their containing blocks (see `fixed_containing_block`),
@@ -363,7 +363,7 @@ impl Render for Root {
 impl Root {
     pub fn new(
         bridge: Bridge,
-        sync_pipe: std::fs::File,
+        sync_pipe: crate::ipc::IpcStream,
         mut rx: UnboundedReceiver<Msg>,
         native_window: &mut Window,
         start: bench::WindowStart,
@@ -438,6 +438,12 @@ impl Root {
                 // JS is done with an input: all it changed (and the host's own changes for it)
                 // goes to the GPU now, not at the next refresh.
                 if settled {
+                    // When presentation is slower than input, several JS turns may
+                    // already be ready. Apply them in order before submitting a frame.
+                    queued = rx.try_recv().ok();
+                    if matches!(queued, Some(Msg::Commit { .. } | Msg::Settled)) {
+                        continue;
+                    }
                     let _ = cx.update_window(window, |_, window, cx| window.draw_and_present_now(cx));
                     continue;
                 }
@@ -487,6 +493,7 @@ impl Root {
                 queries: HashMap::new(),
                 injected: HashMap::new(),
                 last_commit: None,
+                commits: 0,
                 layout_settlements: 0,
                 startup: cx.try_global::<bench::Startup>().map(|config| {
                     benchmark::StartupWindow::new(config, start, opened, native_window)

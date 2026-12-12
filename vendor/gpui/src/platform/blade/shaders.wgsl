@@ -631,10 +631,17 @@ fn fs_quad_impl(input: QuadVarying) -> vec4<f32> {
         return vec4<f32>(0.0);
     }
 
-    let quad = b_quads[input.quad_id];
+    // gpuijs patch: keep the sixteen gradient stops out of the per-fragment
+    // solid fill path. Software Vulkan otherwise copies them for every pixel
+    // of each window-sized background and modal scrim.
+    var background_color = input.background_solid;
+    if (b_quads[input.quad_id].background.tag != 0u) {
+        background_color = gradient_color(b_quads[input.quad_id].background,
+            input.position.xy, b_quads[input.quad_id].bounds,
+            input.background_solid, input.background_color0, input.background_color1);
+    }
 
-    let background_color = gradient_color(quad.background, input.position.xy, quad.bounds,
-        input.background_solid, input.background_color0, input.background_color1);
+    let quad = b_quads[input.quad_id];
 
     let unrounded = quad.corner_radii.top_left == 0.0 &&
         quad.corner_radii.bottom_left == 0.0 &&

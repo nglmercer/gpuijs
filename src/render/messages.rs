@@ -41,7 +41,11 @@ impl Root {
             }
             Msg::Sync { .. } | Msg::Inspect { .. } | Msg::LayoutSettled => unreachable!("handled before it reaches the root"),
             Msg::Supports { .. } => unreachable!("handled on the input thread"),
-            Msg::Settled => self.bridge.settled(),
+            Msg::Settled => {
+                // An acknowledgement alone didn't change the tree.
+                self.bridge.settled();
+                return;
+            }
             // Before the `Settled` behind it in the pipe, so the undo lands before that
             // settled draw presents the scrolled frame. No dirty flag: the settled draw is
             // the one that shows it (or its absence).
@@ -130,6 +134,7 @@ impl Root {
             Msg::Commit { ops } => {
                 if let Some(bench) = &mut self.bench {
                     bench.last_commit = Some(Instant::now());
+                    bench.commits += 1;
                 }
                 let mut cull = self.cull.borrow_mut();
                 // What a commit changes must be laid out again before it can be culled.
@@ -253,5 +258,65 @@ impl Root {
             }
         }
         self.dirty = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{bench::WindowStart, protocol::Props, render::Bridge, tree::BODY};
+    use gpui::{point, px};
+    use crate::ipc::IpcStream;
+
+    #[gpui::test]
+    fn input_burst_presents_the_final_overlay_without_another_event(cx: &mut gpui::TestAppContext) {
+        let (host, _client) = IpcStream::pair().unwrap();
+        let (tx, rx) = futures::channel::mpsc::unbounded();
+        let now = Instant::now();
+        let start = WindowStart { received: now, requested: now };
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let sink = IpcStream::null().unwrap();
+            Root::new(Bridge::new(host), sink, rx, window, start, cx)
+        });
+        let timings = cx.update(|window, _| window.track_presentations());
+        let button = |left| Props {
+            style: Some(format!("position:absolute;left:{left}px;top:4px;width:40px;height:32px;padding:8px")),
+            events: vec!["click".into()],
+            ..Default::default()
+        };
+        let start = Instant::now();
+        let overlay = Props {
+            style: Some("position:absolute;left:0;top:0;width:100px;height:44px;z-index:10".into()),
+            ..Default::default()
+        };
+        for ops in [
+            vec![
+                Op::Set(BODY, Props { style: Some("margin:0".into()), ..Default::default() }),
+                Op::El(4, "input".into(), Props {
+                    style: Some("position:absolute;left:0;top:0;width:100px;height:44px".into()),
+                    ..Default::default()
+                }),
+                Op::Append(BODY, 4),
+                Op::El(2, "div".into(), overlay),
+                Op::El(3, "button".into(), button(0)),
+                Op::Append(2, 3),
+                Op::Append(BODY, 2),
+            ],
+            vec![Op::Set(3, button(50))],
+        ] {
+            tx.unbounded_send(Msg::Commit { ops }).unwrap();
+            tx.unbounded_send(Msg::Settled).unwrap();
+        }
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            assert!(timings.presented_since(start).is_some());
+            assert!(!root.read(cx).dirty);
+            for x in [51., 70., 89.] {
+                assert_eq!(window.hitbox_tag_at(point(px(x), px(20.))), Some(3));
+            }
+            assert_eq!(window.hitbox_tag_at(point(px(10.), px(20.))), Some(2));
+        });
+        cx.simulate_click(point(px(51.), px(20.)), gpui::Modifiers::default());
+        cx.update(|window, cx| assert!(!root.read(cx).inputs[&4].focus.is_focused(window)));
     }
 }

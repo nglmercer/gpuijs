@@ -107,7 +107,22 @@ pub(super) fn file_url_path(url: &str) -> Option<PathBuf> {
     if !rest.starts_with('/') {
         return None;
     }
-    String::from_utf8(percent_decode(rest)).ok().map(PathBuf::from)
+    let decoded = String::from_utf8(percent_decode(rest)).ok()?;
+    #[cfg(windows)]
+    {
+        // A Windows file URL is `file:///C:/…`; its URL path's leading slash is not part of
+        // the filesystem path. Forward slashes are valid Windows separators.
+        let bytes = decoded.as_bytes();
+        if bytes.len() >= 4
+            && bytes[0] == b'/'
+            && bytes[1].is_ascii_alphabetic()
+            && bytes[2] == b':'
+            && bytes[3] == b'/'
+        {
+            return Some(PathBuf::from(&decoded[1..]));
+        }
+    }
+    Some(PathBuf::from(decoded))
 }
 
 /// An SVG image with a CSS percentage polygon baked into its markup as an SVG `clipPath`. gpui's
@@ -329,8 +344,13 @@ mod tests {
     fn css_file_urls_resolve_as_local_assets() {
         let file = std::env::temp_dir().join(format!("gpuijs-css-file-{}.png", std::process::id()));
         std::fs::write(&file, b"png").unwrap();
-        let url = format!("file://{}", file.display());
-        assert_eq!(css_asset(&url), Some(file.clone()));
+        let url_path = file.display().to_string().replace('\\', "/");
+        let url = if cfg!(windows) && !url_path.starts_with('/') {
+            format!("file:///{url_path}")
+        } else {
+            format!("file://{url_path}")
+        };
+        assert_eq!(css_asset(&url), Some(std::path::PathBuf::from(url_path)));
         let _ = std::fs::remove_file(file);
     }
 }

@@ -9,6 +9,8 @@ import type { ReactNode } from "react";
 import type { AppFrame, HostMessage, JsonObject, JsonValue, MenuItem as WireMenuItem, WindowOptions } from "../protocol/messages.ts";
 import type { ShellHost } from "./host.ts";
 import { allocateDialogRequest } from "../dialog-requests.ts";
+import { assetPath } from "../env/assets.ts";
+import { menuBar } from "./menu-bar.ts";
 
 type ShellEvent = Extract<HostMessage, { t: "event" }>;
 
@@ -51,6 +53,8 @@ export class Window extends EventEmitter {
   declare _pendingVisibleChange: boolean;
   declare _pendingBlurTimer: ReturnType<typeof setTimeout> | null;
   declare destroyed: boolean;
+  _closing = false;
+  private requestingClose = false;
 
   /**
    * Opens the window with Electron's `BrowserWindow` options: `width`, `height`, `minWidth`,
@@ -132,10 +136,20 @@ export class Window extends EventEmitter {
     return this.state.fullScreen;
   }
   close() {
-    this.call("close");
+    if (this.destroyed || this._closing || this.requestingClose) return;
+    const event = { defaultPrevented: false, preventDefault() { event.defaultPrevented = true; } };
+    this.requestingClose = true;
+    try {
+      this.emit("close", event);
+    } finally {
+      this.requestingClose = false;
+    }
+    if (!event.defaultPrevented) this.destroy();
   }
   destroy() {
-    this.close();
+    if (this.destroyed || this._closing) return;
+    this._closing = true;
+    this.call("close");
   }
   isDestroyed() {
     return this.destroyed;
@@ -229,13 +243,21 @@ function flushAllPendingBlurs() {
 // `visible` is measured from the last report the same way (see below).
 function windowEvent({ t, id, type, window: windowId, name, ...next }: ShellEvent & Partial<Window["state"]>) {
   const current = windows.get(windowId ?? 1);
+  if (name === "close-request") {
+    // Attaching DOM nodes can open an implicit native window with no Window
+    // object to emit on. The host still needs the removal command.
+    if (current) current.close();
+    else host.send({ t: "win", window: windowId ?? 1, op: "close" });
+    return;
+  }
   if (!current || current.destroyed) return;
   const prev = current.state;
   current.state = { ...prev, ...next };
   if (name === "close") {
     if (current._pendingBlurTimer) clearTimeout(current._pendingBlurTimer);
     current._pendingBlurTimer = null;
-    current.emit("close", { preventDefault() {} });
+    // Older hosts and forced native closes may skip the request phase.
+    if (!current._closing) current.emit("close", { preventDefault() {} });
     current.destroyed = true;
     windows.delete(current.id);
     current.emit("closed");
@@ -484,8 +506,35 @@ export class Menu extends EventEmitter {
   }
 
   static setApplicationMenu(menu: Menu | null) {
+    if (!menu && applicationMenu) clearMenu = true;
     applicationMenu = menu;
     refreshMenus();
+  }
+
+  /** Mount an in-window application menu, for example on Linux. Returns an unmount function. */
+  static mountApplicationMenu(container: HTMLElement) {
+    mountedBars.get(container)?.destroy();
+    const bar = menuBar(container, (item) => {
+      const win = Window.getFocusedWindow() ?? Window.getAllWindows()[0];
+      switch (item.role) {
+        case "quit": return app.quit();
+        case "close": return win?.close();
+        case "minimize": return win?.minimize();
+        case "zoom": return win?.isMaximized() ? win.unmaximize() : win?.maximize();
+        case "togglefullscreen": return win?.setFullScreen(!win.isFullScreen());
+        case "hide": return app.hide();
+        case "unhide": return app.show();
+        case "front": return win?.focus();
+        default: activate(item, false);
+      }
+    });
+    mountedBars.set(container, bar);
+    bar.render(applicationMenu);
+    return () => {
+      if (mountedBars.get(container) !== bar) return;
+      mountedBars.delete(container);
+      bar.destroy();
+    };
   }
 
   static getApplicationMenu() {
@@ -527,6 +576,8 @@ export class Menu extends EventEmitter {
 }
 
 let applicationMenu: Menu | null = null;
+let clearMenu = false;
+const mountedBars = new Map<HTMLElement, ReturnType<typeof menuBar>>();
 let dockMenu: Menu | null = null;
 // Items the host may report clicked, by commandId: the application, dock and open context menus'.
 const menuItems = new Map<number, MenuItem>();
@@ -552,24 +603,49 @@ export function wire(menu: Menu, into: Map<number, MenuItem>): WireMenuItem[] {
     });
 }
 
-// Sent once per task however many items changed, and only once the window is open.
+// Sent once per task however many items changed. Trays can precede a window.
 let refreshing = false;
 function refreshMenus() {
-  if (refreshing || !host?.started()) return;
+  if (refreshing || (!mountedBars.size && !trays.size && !host?.started())) return;
   refreshing = true;
   queueMicrotask(() => {
     refreshing = false;
+    for (const bar of mountedBars.values()) bar.render(applicationMenu);
+    for (const state of trays.values()) {
+      state.items.clear();
+      const items = state.menu ? wire(state.menu, state.items) : [];
+      const next = { icon: state.icon, tooltip: state.tooltip, items };
+      const snapshot = JSON.stringify(next);
+      if (state.snapshot !== snapshot) {
+        host.send({ t: "tray", tray: state.tray.id, state: next });
+        state.snapshot = snapshot;
+      }
+    }
+    if (!host?.started()) return;
     menuItems.clear();
     dockItems.clear();
     if (applicationMenu) host.send({ t: "menu", items: wire(applicationMenu, menuItems) });
+    else if (clearMenu) host.send({ t: "menu", items: [] });
+    clearMenu = false;
     if (dockMenu) host.send({ t: "dockmenu", items: wire(dockMenu, dockItems) });
   });
 }
 
 // A click: checkboxes toggle and radio items take their group's check, as in Electron, then `click`.
-function clicked(id: number) {
-  const item = menuItems.get(id) ?? dockItems.get(id) ?? popupItems.get(id);
-  if (!item) return;
+function clicked(id: number, tray?: number, triggeredByAccelerator = false) {
+  const item = tray === undefined
+    ? menuItems.get(id) ?? dockItems.get(id) ?? popupItems.get(id)
+    : trays.get(tray)?.items.get(id);
+  if (!item?.enabled || !item.visible) return;
+  if (tray !== undefined) {
+    if (item.role === "quit") return app.quit();
+    if (item.role === "close") return (Window.getFocusedWindow() ?? Window.getAllWindows()[0])?.close();
+  }
+  activate(item, triggeredByAccelerator);
+}
+
+function activate(item: MenuItem, triggeredByAccelerator: boolean) {
+  if (!item.enabled || !item.visible) return;
   if (item.type === "checkbox") item.checked = !item.checked;
   if (item.type === "radio") {
     // A radio group is the run of adjacent radio items around it.
@@ -580,7 +656,61 @@ function clicked(id: number) {
     while (end < siblings.length - 1 && siblings[end + 1].type === "radio") end++;
     for (let i = start; i <= end; i++) siblings[i].checked = siblings[i] === item;
   }
-  item.click(item, Window.getFocusedWindow() ?? Window.getAllWindows()[0] ?? null, { triggeredByAccelerator: false });
+  item.click(item, Window.getFocusedWindow() ?? Window.getAllWindows()[0] ?? null, { triggeredByAccelerator });
+}
+
+// --- Tray
+
+let nextTrayId = 1;
+const trays = new Map<number, {
+  tray: Tray;
+  icon: string;
+  tooltip: string;
+  menu: Menu | null;
+  items: Map<number, MenuItem>;
+  available?: boolean;
+  snapshot?: string;
+}>();
+
+/** A Linux StatusNotifierItem or Windows notification-area icon. */
+export class Tray extends EventEmitter {
+  readonly id = nextTrayId++;
+
+  constructor(icon: string) {
+    super();
+    trays.set(this.id, { tray: this, icon: assetPath(icon), tooltip: appName(), menu: null, items: new Map() });
+    refreshMenus();
+  }
+
+  setToolTip(tooltip: string) {
+    const state = trays.get(this.id);
+    if (!state) return;
+    state.tooltip = tooltip;
+    refreshMenus();
+  }
+
+  setContextMenu(menu: Menu | null) {
+    const state = trays.get(this.id);
+    if (!state) return;
+    state.items.clear();
+    state.menu = menu;
+    refreshMenus();
+  }
+
+  /** False until registration succeeds, and when the desktop has no tray. */
+  isAvailable() {
+    return trays.get(this.id)?.available === true;
+  }
+
+  isDestroyed() {
+    return !trays.has(this.id);
+  }
+
+  destroy() {
+    const state = trays.get(this.id);
+    trays.delete(this.id);
+    if (state?.snapshot) host.send({ t: "tray", tray: this.id, state: null });
+  }
 }
 
 // --- app
@@ -623,15 +753,36 @@ export const app = Object.assign(new EventEmitter(), {
   focus: () => sendApp("focus"),
   getPath(name: string) {
     const home = os.homedir();
-    const library = path.join(home, "Library");
     const id = process.env.GPUIJS_BUNDLE_ID ?? "gpuijs";
+    let appData: string;
+    let userData: string;
+    let cache: string;
+    let logs: string;
+    if (process.platform === "win32") {
+      appData = process.env.APPDATA ?? path.join(home, "AppData", "Roaming");
+      const local = process.env.LOCALAPPDATA ?? path.join(home, "AppData", "Local");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(local, id);
+      logs = path.join(cache, "Logs");
+    } else if (process.platform === "darwin") {
+      const library = path.join(home, "Library");
+      appData = path.join(library, "Application Support");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id);
+      logs = path.join(library, "Logs", appName());
+    } else {
+      appData = process.env.XDG_DATA_HOME ?? path.join(home, ".local", "share");
+      userData = process.env.GPUIJS_DATA_DIR ?? path.join(appData, id);
+      cache = process.env.GPUIJS_CACHE_DIR ?? path.join(process.env.XDG_CACHE_HOME ?? path.join(home, ".cache"), id);
+      logs = path.join(process.env.XDG_STATE_HOME ?? path.join(home, ".local", "state"), id, "logs");
+    }
     const paths: Record<string, string> = {
       home,
       temp: os.tmpdir(),
-      appData: path.join(library, "Application Support"),
-      userData: process.env.GPUIJS_DATA_DIR ?? path.join(library, "Application Support", id),
-      cache: process.env.GPUIJS_CACHE_DIR ?? path.join(library, "Caches", id),
-      logs: path.join(library, "Logs", appName()),
+      appData,
+      userData,
+      cache,
+      logs,
       documents: path.join(home, "Documents"),
       downloads: path.join(home, "Downloads"),
       desktop: path.join(home, "Desktop"),
@@ -678,6 +829,8 @@ export const app = Object.assign(new EventEmitter(), {
 const pendingUrls: string[] = [];
 function isUrlLike(arg: unknown): arg is string {
   if (typeof arg !== "string") return false;
+  // Windows absolute paths have a one-letter drive before the colon (`C:\app.js` or `C:/app.js`).
+  if (/^[A-Za-z]:[\\/]/.test(arg)) return false;
   const colon = arg.indexOf(":");
   return colon > 0 && /^[A-Za-z][A-Za-z0-9+.-]*$/.test(arg.slice(0, colon)) && arg.length > colon + 1;
 }
@@ -759,7 +912,7 @@ export const dialog = {
    * Ours resolves when it is dismissed (Electron's is synchronous `void`); `title` is passed
    * through but the native prompt has no title slot on Linux/macOS, so the content is the text
    * shown. It travels as its own `errorbox` dialog kind, not a message: with no open window on
-   * Linux/Windows the host cannot prompt, so it spawns zenity/kdialog detached when one is on
+   * Linux the host cannot prompt, so it spawns zenity/kdialog detached when one is on
    * PATH — and when none is, it writes the error to stderr and this promise rejects with an
    * `error` instead of resolving as if a box nobody saw had been dismissed. See
    * docs/pages/dialogs.md.
@@ -903,7 +1056,7 @@ function notificationEvent({ nid, name, ...extra }: Record<string, unknown>) {
   const current = notifications.get(nid);
   if (!current || current._closed) return;
   if (name === "click") current.dispatchEvent(Object.assign(new Event("click"), extra));
-  else if (name === "close") current._finish("close", extra);
+  else if (name === "close" || name === "error") current._finish(name, extra);
 }
 
 // --- clipboard (`navigator.clipboard`)
@@ -1007,8 +1160,21 @@ function request(msg: WithoutReq<RequestCall>): Promise<ShellReply> {
 export function hostEvent(msg: ShellEvent) {
   switch (msg.type) {
     case "menu":
-      if (typeof msg.item === "number") clicked(msg.item);
+      if (typeof msg.item === "number") clicked(msg.item, typeof msg.tray === "number" ? msg.tray : undefined, msg.triggeredByAccelerator === true);
       return true;
+    case "tray": {
+      const state = typeof msg.tray === "number" && trays.get(msg.tray);
+      if (!state) return true;
+      if (msg.name === "click") state.tray.emit("click", {});
+      if (msg.name === "ready" || msg.name === "unavailable") {
+        const available = msg.name === "ready";
+        if (state.available !== available) {
+          state.available = available;
+          state.tray.emit(msg.name);
+        }
+      }
+      return true;
+    }
     case "menu-closed":
     case "clipboard":
     case "protocol":

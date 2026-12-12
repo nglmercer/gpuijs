@@ -19,6 +19,13 @@ use super::images::{clipped_svg_image, data_image, file_url_path};
 use super::layers::{paints_nothing, z_priority};
 use super::layout::unreported;
 
+// A raised absolute panel paints in front of the page just like a fixed layer.
+// GPUI otherwise dispatches to overlapping native controls behind its padding too,
+// so an underlying field can take focus even when the DOM target is correct.
+fn blocks_pointer(c: &Computed) -> bool {
+    c.fixed || (c.base.position == Some(gpui::Position::Absolute) && c.z_index.is_some_and(|z| z > 0))
+}
+
 fn visible_shadows(mut s: StyleRefinement) -> StyleRefinement {
     for shadows in [&mut s.box_shadow, &mut s.inset_shadow].into_iter().flatten() {
         shadows.retain(|s| s.color.a > 0.0);
@@ -150,7 +157,7 @@ impl Root {
                 image = image.on_prepaint(report);
             }
             let mut image = image.id(("n", id));
-            if c.fixed && !c.no_pointer {
+            if blocks_pointer(c) && !c.no_pointer {
                 image = image.occlude();
             }
             image = self.wire_box_actions(image, id, c, c.no_pointer);
@@ -237,7 +244,7 @@ impl Root {
         // `pointer-events: none` (MUI's outline over a field): no hitbox, so presses, hovers and
         // the cursor are those of what is behind it.
         let no_pointer = c.no_pointer || wrapper;
-        if c.fixed && !no_pointer {
+        if blocks_pointer(c) && !no_pointer {
             el = el.occlude();
         }
         if no_pointer {

@@ -15,7 +15,8 @@ test("stylesheet image URLs resolve into public/ like image srcs", () => {
   try {
     const assets = createCssAssetResolver(() => {});
     const out = assets.rewrite('.x { background: url("./images/bg.png") }');
-    expect(out).toContain(`url("${process.env.GPUIJS_PUBLIC}/images/bg.png")`);
+    const expected = join(process.env.GPUIJS_PUBLIC, "images", "bg.png").replaceAll("\\", "/");
+    expect(out).toContain(`url("${expected}")`);
     expect(assets.rewrite('.x { fill: url("#grad") }')).toContain('url("#grad")');
   } finally {
     testGlobals.location = location;

@@ -329,6 +329,8 @@ impl WindowsWindowInner {
 pub(crate) struct Callbacks {
     pub(crate) request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     pub(crate) input: Option<Box<dyn FnMut(crate::PlatformInput) -> DispatchEventResult>>,
+    pub(crate) visibility_change: Option<Box<dyn FnMut(bool)>>,
+    pub(crate) window_state_change: Option<Box<dyn FnMut()>>,
     pub(crate) active_status_change: Option<Box<dyn FnMut(bool)>>,
     pub(crate) hovered_status_change: Option<Box<dyn FnMut(bool)>>,
     pub(crate) resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
@@ -553,7 +555,7 @@ impl PlatformWindow for WindowsWindow {
                         bounds.origin.y.0,
                         rect.right - rect.left,
                         rect.bottom - rect.top,
-                        SWP_NOMOVE,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
                     )
                     .context("unable to set window content size")
                     .log_err();
@@ -610,91 +612,81 @@ impl PlatformWindow for WindowsWindow {
         detail: Option<&str>,
         answers: &[PromptButton],
     ) -> Option<Receiver<usize>> {
-        let (done_tx, done_rx) = oneshot::channel();
-        let msg = msg.to_string();
-        let detail_string = detail.map(|detail| detail.to_string());
-        let handle = self.0.hwnd;
-        let answers = answers.to_vec();
+        task_dialog(&self.0.executor, self.0.hwnd, level, msg, detail, answers)
+    }
+
+    // gpuijs patch: defer calls which synchronously send window messages until GPUI
+    // has released the current window update.
+    fn move_window(&self, origin: Point<Pixels>) {
+        let hwnd = self.0.hwnd;
+        let bounds =
+            crate::bounds(origin, self.content_size()).to_device_pixels(self.scale_factor());
+        let rect = calculate_window_rect(bounds, self.0.state.borrow().border_offset);
         self.0
             .executor
             .spawn(async move {
                 unsafe {
-                    let mut config = TASKDIALOGCONFIG::default();
-                    config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as _;
-                    config.hwndParent = handle;
-                    let title;
-                    let main_icon;
-                    match level {
-                        crate::PromptLevel::Info => {
-                            title = windows::core::w!("Info");
-                            main_icon = TD_INFORMATION_ICON;
-                        }
-                        crate::PromptLevel::Warning => {
-                            title = windows::core::w!("Warning");
-                            main_icon = TD_WARNING_ICON;
-                        }
-                        crate::PromptLevel::Critical => {
-                            title = windows::core::w!("Critical");
-                            main_icon = TD_ERROR_ICON;
-                        }
-                    };
-                    config.pszWindowTitle = title;
-                    config.Anonymous1.pszMainIcon = main_icon;
-                    let instruction = HSTRING::from(msg);
-                    config.pszMainInstruction = PCWSTR::from_raw(instruction.as_ptr());
-                    let hints_encoded;
-                    if let Some(ref hints) = detail_string {
-                        hints_encoded = HSTRING::from(hints);
-                        config.pszContent = PCWSTR::from_raw(hints_encoded.as_ptr());
-                    };
-                    let mut button_id_map = Vec::with_capacity(answers.len());
-                    let mut buttons = Vec::new();
-                    let mut btn_encoded = Vec::new();
-                    for (index, btn) in answers.iter().enumerate() {
-                        let encoded = HSTRING::from(btn.label().as_ref());
-                        let button_id = match btn {
-                            PromptButton::Ok(_) => IDOK.0,
-                            PromptButton::Cancel(_) => IDCANCEL.0,
-                            // the first few low integer values are reserved for known buttons
-                            // so for simplicity we just go backwards from -1
-                            PromptButton::Other(_) => -(index as i32) - 1,
-                        };
-                        button_id_map.push(button_id);
-                        buttons.push(TASKDIALOG_BUTTON {
-                            nButtonID: button_id,
-                            pszButtonText: PCWSTR::from_raw(encoded.as_ptr()),
-                        });
-                        btn_encoded.push(encoded);
-                    }
-                    config.cButtons = buttons.len() as _;
-                    config.pButtons = buttons.as_ptr();
-                    // gpuijs patch: name the Ok (default) button as the task dialog's default,
-                    // so Enter activates it rather than the first button. The id is the one the
-                    // button was given above (IDOK for an Ok button); with no Ok button the
-                    // field stays 0 and the dialog keeps its first-button default, as before.
-                    if let Some(default_ix) = answers
-                        .iter()
-                        .position(|btn| matches!(btn, PromptButton::Ok(_)))
-                    {
-                        config.nDefaultButton = button_id_map[default_ix];
-                    }
-
-                    config.pfCallback = None;
-                    let mut res = std::mem::zeroed();
-                    let _ = TaskDialogIndirect(&config, Some(&mut res), None, None)
-                        .context("unable to create task dialog")
-                        .log_err();
-
-                    if let Some(clicked) =
-                        button_id_map.iter().position(|&button_id| button_id == res)
-                    {
-                        let _ = done_tx.send(clicked);
-                    }
+                    SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        0,
+                        0,
+                        SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOZORDER,
+                    )
+                    .log_err();
                 }
             })
             .detach();
+    }
 
-        Some(done_rx)
+    fn set_always_on_top(&self, on_top: bool) {
+        let hwnd = self.0.hwnd;
+        let z = if on_top { HWND_TOPMOST } else { HWND_NOTOPMOST };
+        self.0
+            .executor
+            .spawn(async move {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        Some(z),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    )
+                    .log_err();
+                }
+            })
+            .detach();
+    }
+
+    fn hide_window(&self) {
+        unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
+    }
+
+    fn is_shown(&self) -> Option<bool> {
+        Some(unsafe { IsWindowVisible(self.0.hwnd).as_bool() })
+    }
+
+    fn is_minimized(&self) -> bool {
+        unsafe { IsIconic(self.0.hwnd).as_bool() }
+    }
+
+    fn unminimize(&self) {
+        if self.is_minimized() {
+            unsafe { ShowWindowAsync(self.0.hwnd, SW_RESTORE).ok().log_err() };
+        }
+    }
+
+    fn on_window_state_change(&self, callback: Box<dyn FnMut()>) {
+        self.0.state.borrow_mut().callbacks.window_state_change = Some(callback);
+    }
+
+    fn on_visibility_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.0.state.borrow_mut().callbacks.visibility_change = Some(callback);
     }
 
     fn activate(&self) {
@@ -709,6 +701,8 @@ impl PlatformWindow for WindowsWindow {
                     // If the window is minimized, restore it.
                     if IsIconic(hwnd).as_bool() {
                         ShowWindowAsync(hwnd, SW_RESTORE).ok().log_err();
+                    } else if !IsWindowVisible(hwnd).as_bool() {
+                        ShowWindowAsync(hwnd, SW_SHOW).ok().log_err();
                     }
 
                     SetActiveWindow(hwnd).log_err();
@@ -792,7 +786,12 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
+                let state = if self.is_maximized() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                };
+                ShowWindowAsync(self.0.hwnd, state).ok().log_err();
             } else if let Some(status) = self.0.state.borrow_mut().initial_placement.as_mut() {
                 status.state = WindowOpenState::Maximized;
             }
@@ -1420,4 +1419,96 @@ mod tests {
             1
         );
     }
+}
+
+pub(super) fn task_dialog(
+    executor: &ForegroundExecutor,
+    handle: HWND,
+    level: PromptLevel,
+    msg: &str,
+    detail: Option<&str>,
+    answers: &[PromptButton],
+) -> Option<Receiver<usize>> {
+    let (done_tx, done_rx) = oneshot::channel();
+    let msg = msg.to_string();
+    let detail_string = detail.map(|detail| detail.to_string());
+    let answers = answers.to_vec();
+    executor
+        .spawn(async move {
+            unsafe {
+                let mut config = TASKDIALOGCONFIG::default();
+                config.cbSize = std::mem::size_of::<TASKDIALOGCONFIG>() as _;
+                config.hwndParent = handle;
+                let title;
+                let main_icon;
+                match level {
+                    crate::PromptLevel::Info => {
+                        title = windows::core::w!("Info");
+                        main_icon = TD_INFORMATION_ICON;
+                    }
+                    crate::PromptLevel::Warning => {
+                        title = windows::core::w!("Warning");
+                        main_icon = TD_WARNING_ICON;
+                    }
+                    crate::PromptLevel::Critical => {
+                        title = windows::core::w!("Critical");
+                        main_icon = TD_ERROR_ICON;
+                    }
+                };
+                config.pszWindowTitle = title;
+                config.Anonymous1.pszMainIcon = main_icon;
+                let instruction = HSTRING::from(msg);
+                config.pszMainInstruction = PCWSTR::from_raw(instruction.as_ptr());
+                let hints_encoded;
+                if let Some(ref hints) = detail_string {
+                    hints_encoded = HSTRING::from(hints);
+                    config.pszContent = PCWSTR::from_raw(hints_encoded.as_ptr());
+                };
+                let mut button_id_map = Vec::with_capacity(answers.len());
+                let mut buttons = Vec::new();
+                let mut btn_encoded = Vec::new();
+                for (index, btn) in answers.iter().enumerate() {
+                    let encoded = HSTRING::from(btn.label().as_ref());
+                    let button_id = match btn {
+                        PromptButton::Ok(_) => IDOK.0,
+                        PromptButton::Cancel(_) => IDCANCEL.0,
+                        // the first few low integer values are reserved for known buttons
+                        // so for simplicity we just go backwards from -1
+                        PromptButton::Other(_) => -(index as i32) - 1,
+                    };
+                    button_id_map.push(button_id);
+                    buttons.push(TASKDIALOG_BUTTON {
+                        nButtonID: button_id,
+                        pszButtonText: PCWSTR::from_raw(encoded.as_ptr()),
+                    });
+                    btn_encoded.push(encoded);
+                }
+                config.cButtons = buttons.len() as _;
+                config.pButtons = buttons.as_ptr();
+                // gpuijs patch: name the Ok (default) button as the task dialog's default,
+                // so Enter activates it rather than the first button. The id is the one the
+                // button was given above (IDOK for an Ok button); with no Ok button the
+                // field stays 0 and the dialog keeps its first-button default, as before.
+                if let Some(default_ix) = answers
+                    .iter()
+                    .position(|btn| matches!(btn, PromptButton::Ok(_)))
+                {
+                    config.nDefaultButton = button_id_map[default_ix];
+                }
+
+                config.pfCallback = None;
+                let mut res = std::mem::zeroed();
+                let _ = TaskDialogIndirect(&config, Some(&mut res), None, None)
+                    .context("unable to create task dialog")
+                    .log_err();
+
+                if let Some(clicked) = button_id_map.iter().position(|&button_id| button_id == res)
+                {
+                    let _ = done_tx.send(clicked);
+                }
+            }
+        })
+        .detach();
+
+    Some(done_rx)
 }

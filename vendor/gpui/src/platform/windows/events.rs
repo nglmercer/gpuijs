@@ -25,6 +25,7 @@ pub(crate) const WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD: u32 = WM_USER + 3;
 pub(crate) const WM_GPUI_DOCK_MENU_ACTION: u32 = WM_USER + 4;
 pub(crate) const WM_GPUI_FORCE_UPDATE_WINDOW: u32 = WM_USER + 5;
 pub(crate) const WM_GPUI_KEYBOARD_LAYOUT_CHANGED: u32 = WM_USER + 6;
+pub(crate) const WM_GPUI_MENU_ACTION: u32 = WM_USER + 8;
 pub(crate) const WM_GPUI_GPU_DEVICE_LOST: u32 = WM_USER + 7;
 
 const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
@@ -52,6 +53,18 @@ impl WindowsWindowInner {
             WM_DISPLAYCHANGE => self.handle_display_change_msg(handle),
             WM_NCHITTEST => self.handle_hit_test_msg(handle, msg, wparam, lparam),
             WM_PAINT => self.handle_paint_msg(handle),
+            WM_COMMAND if lparam.0 == 0 && wparam.0 <= u16::MAX as usize => {
+                unsafe {
+                    PostMessageW(
+                        Some(self.platform_window_handle),
+                        WM_GPUI_MENU_ACTION,
+                        WPARAM(self.validation_number),
+                        LPARAM(wparam.0 as isize),
+                    )
+                    .log_err();
+                }
+                Some(0)
+            }
             WM_CLOSE => self.handle_close_msg(),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
@@ -173,7 +186,11 @@ impl WindowsWindowInner {
         // Don't resize the renderer when the window is minimized, but record that it was minimized so
         // that on restore the swap chain can be recreated via `update_drawable_size_even_if_unchanged`.
         if wparam.0 == SIZE_MINIMIZED as usize {
-            lock.restore_from_minimized = lock.callbacks.request_frame.take();
+            if lock.restore_from_minimized.is_none() {
+                lock.restore_from_minimized = lock.callbacks.request_frame.take();
+            }
+            drop(lock);
+            self.report_visibility(false);
             return Some(0);
         }
 
@@ -183,7 +200,8 @@ impl WindowsWindowInner {
 
         let scale_factor = lock.scale_factor;
         let mut should_resize_renderer = false;
-        if lock.restore_from_minimized.is_some() {
+        let restoring = lock.restore_from_minimized.is_some();
+        if restoring {
             lock.callbacks.request_frame = lock.restore_from_minimized.take();
         } else {
             should_resize_renderer = true;
@@ -191,6 +209,9 @@ impl WindowsWindowInner {
         drop(lock);
 
         self.handle_size_change(new_size, scale_factor, should_resize_renderer);
+        if restoring {
+            self.report_visibility(true);
+        }
         Some(0)
     }
 
@@ -1177,7 +1198,27 @@ impl WindowsWindowInner {
         Some(0)
     }
 
+    fn report_visibility(&self, visible: bool) {
+        let (mut visibility, mut state) = {
+            let mut lock = self.state.borrow_mut();
+            (
+                lock.callbacks.visibility_change.take(),
+                lock.callbacks.window_state_change.take(),
+            )
+        };
+        if let Some(callback) = &mut visibility {
+            callback(visible);
+        }
+        if let Some(callback) = &mut state {
+            callback();
+        }
+        let mut lock = self.state.borrow_mut();
+        lock.callbacks.visibility_change = visibility;
+        lock.callbacks.window_state_change = state;
+    }
+
     fn handle_window_visibility_changed(&self, handle: HWND, wparam: WPARAM) -> Option<isize> {
+        self.report_visibility(wparam.0 != 0);
         if wparam.0 == 1 {
             self.draw_window(handle, false);
         }

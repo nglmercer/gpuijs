@@ -356,7 +356,12 @@ mod tests {
         // a file that reads fine but is no font falls through like a missing one.
         let path = std::env::temp_dir().join(format!("gpuijs font {}.ttf", std::process::id()));
         std::fs::write(&path, &font).unwrap();
-        let url = format!("file://{}", path.display().to_string().replace(' ', "%20"));
+        let url_path = path.display().to_string().replace('\\', "/").replace(' ', "%20");
+        let url = if cfg!(windows) && !url_path.starts_with('/') {
+            format!("file:///{url_path}")
+        } else {
+            format!("file://{url_path}")
+        };
         assert_eq!(font_bytes(&url).unwrap(), font);
         std::fs::write(&path, b"font bytes").unwrap();
         assert!(font_bytes(&url).is_none(), "bytes that are no font are rejected");

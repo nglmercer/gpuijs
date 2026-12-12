@@ -3,12 +3,15 @@
 //! Linux talks to `org.freedesktop.Notifications` on the session bus with zbus (the same
 //! version vendored gpui's ashpd portals already pull in): `Notify` shows, `CloseNotification`
 //! dismisses, and the `NotificationClosed` / `ActionInvoked` signals come back as events.
-//! Clicking one focuses its window. Other platforms have no machinery wired yet (macOS needs
-//! `UNUserNotificationCenter` and bundle entitlements): `show` answers with an error, which JS
-//! turns into the notification's `error` event.
+//! Windows uses WinRT toasts. Clicking one focuses its window. On macOS, `show` reports an error
+//! until the app integrates UNUserNotificationCenter and bundle entitlements.
 
 use std::collections::HashMap;
+#[cfg(target_os = "linux")]
 use std::sync::{Mutex, OnceLock};
+
+#[cfg(windows)]
+mod windows;
 
 use gpui::{AnyWindowHandle, App};
 #[cfg(target_os = "linux")]
@@ -215,7 +218,7 @@ fn reply_error(bridge: &Bridge, req: u64, nid: u64, error: &str) {
     );
 }
 
-/// `new Notification(...)` from JS: shows through the agent on Linux, an error elsewhere.
+/// `new Notification(...)` from JS: show through the platform notification service.
 pub fn show(
     req: u64,
     nid: u64,
@@ -239,7 +242,11 @@ pub fn show(
             reply_error(bridge, req, nid, "notification agent stopped");
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    if let Err(err) = windows::show(req, nid, spec, window, bridge, cx) {
+        reply_error(bridge, req, nid, &err.to_string());
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (spec, window, cx);
         reply_error(
@@ -257,7 +264,9 @@ pub fn close(nid: u64) {
     if let Some(tx) = agent_sender_if_started() {
         let _ = tx.unbounded_send(Command::Close { nid });
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    windows::close(nid);
+    #[cfg(not(any(windows, target_os = "linux")))]
     let _ = nid;
 }
 
@@ -871,7 +880,7 @@ mod tests {
 
         let registry = Mutex::new(Registry::default());
         registry.lock().unwrap().register(7, "chat", 10, None);
-        let (host_end, _js_end) = std::os::unix::net::UnixStream::pair().unwrap();
+        let (host_end, _js_end) = crate::ipc::IpcStream::pair().unwrap();
         let bridge = Bridge::new(host_end);
         let focused = Rc::new(Cell::new(false));
         let feed = |msg: &Message, expected: Option<&str>| {
@@ -1151,7 +1160,7 @@ mod tests {
                 "establishment resolves the fake daemon's own unique name"
             );
             let registry = std::sync::Arc::new(Mutex::new(Registry::default()));
-            let (host_end, _js_end) = std::os::unix::net::UnixStream::pair()?;
+            let (host_end, _js_end) = crate::ipc::IpcStream::pair()?;
             let bridge = Bridge::new(host_end);
             let focused = Rc::new(Cell::new(false));
             handle_command(

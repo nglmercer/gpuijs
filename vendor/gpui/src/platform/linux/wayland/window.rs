@@ -87,6 +87,10 @@ struct InProgressConfigure {
 pub struct WaylandWindowState {
     xdg_surface: xdg_surface::XdgSurface,
     acknowledged_first_configure: bool,
+    // gpuijs patch: an unmapped xdg_toplevel must configure again before drawing.
+    hidden: bool,
+    title: String,
+    min_size: Option<Size<Pixels>>,
     pub surface: wl_surface::WlSurface,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
@@ -162,6 +166,9 @@ impl WaylandWindowState {
         Ok(Self {
             xdg_surface,
             acknowledged_first_configure: false,
+            hidden: false,
+            title: String::new(),
+            min_size: options.window_min_size,
             surface,
             decoration,
             app_id: None,
@@ -356,14 +363,21 @@ impl WaylandWindowStatePtr {
     }
 
     pub fn frame(&self) {
+        self.request_frame(Default::default());
+    }
+
+    fn request_frame(&self, options: RequestFrameOptions) {
         let mut state = self.state.borrow_mut();
+        if state.hidden || !state.acknowledged_first_configure {
+            return;
+        }
         state.surface.frame(&state.globals.qh, state.surface.id());
         state.resize_throttle = false;
         drop(state);
 
         let mut cb = self.callbacks.borrow_mut();
         if let Some(fun) = cb.request_frame.as_mut() {
-            fun(Default::default());
+            fun(options);
         }
     }
 
@@ -449,11 +463,14 @@ impl WaylandWindowStatePtr {
                 window_geometry.size.height,
             );
 
-            let request_frame_callback = !state.acknowledged_first_configure;
+            let request_frame_callback = !state.hidden && !state.acknowledged_first_configure;
             if request_frame_callback {
                 state.acknowledged_first_configure = true;
                 drop(state);
-                self.frame();
+                self.request_frame(RequestFrameOptions {
+                    require_presentation: true,
+                    ..Default::default()
+                });
             }
         }
     }
@@ -930,7 +947,39 @@ impl PlatformWindow for WaylandWindow {
         None
     }
 
+    // gpuijs patch: detach the buffer to withdraw the window without destroying
+    // its renderer. A minimize request would leave a taskbar entry and has no
+    // corresponding restore request in xdg-shell.
+    fn hide_window(&self) {
+        let mut state = self.borrow_mut();
+        if !state.hidden {
+            state.hidden = true;
+            state.acknowledged_first_configure = false;
+            state.surface.attach(None, 0, 0);
+            state.surface.commit();
+        }
+    }
+
+    fn is_shown(&self) -> Option<bool> {
+        Some(!self.borrow().hidden)
+    }
+
     fn activate(&self) {
+        let mut state = self.borrow_mut();
+        if state.hidden {
+            state.hidden = false;
+            // Unmapping resets toplevel attributes. Commit without a buffer
+            // and wait for the compositor's configure before attaching one.
+            state.toplevel.set_title(state.title.clone());
+            if let Some(id) = &state.app_id {
+                state.toplevel.set_app_id(id.clone());
+            }
+            if let Some(size) = state.min_size {
+                state.toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
+            }
+            state.surface.commit();
+        }
+        drop(state);
         // Try to request an activation token. Even though the activation is likely going to be rejected,
         // KWin and Mutter can use the app_id to visually indicate we're requesting attention.
         let state = self.borrow();
@@ -956,7 +1005,9 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn set_title(&mut self, title: &str) {
-        self.borrow().toplevel.set_title(title.to_string());
+        let mut state = self.borrow_mut();
+        state.title = title.to_owned();
+        state.toplevel.set_title(state.title.clone());
     }
 
     fn set_app_id(&mut self, app_id: &str) {
@@ -1044,11 +1095,16 @@ impl PlatformWindow for WaylandWindow {
 
     fn draw(&self, scene: &Scene) {
         let mut state = self.borrow_mut();
-        state.renderer.draw(scene, None);
+        if state.acknowledged_first_configure {
+            state.renderer.draw(scene, None);
+        }
     }
 
     fn draw_with_completion(&self, scene: &Scene, completion: crate::profile::FrameCompletion) {
-        self.borrow_mut().renderer.draw(scene, Some(completion));
+        let mut state = self.borrow_mut();
+        if state.acknowledged_first_configure {
+            state.renderer.draw(scene, Some(completion));
+        }
     }
 
     fn capture_frame(&self, scene: &Scene) -> Option<(u32, u32, Vec<u8>)> {
@@ -1058,7 +1114,9 @@ impl PlatformWindow for WaylandWindow {
 
     fn completed_frame(&self) {
         let state = self.borrow();
-        state.surface.commit();
+        if state.acknowledged_first_configure {
+            state.surface.commit();
+        }
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

@@ -5,6 +5,7 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { assetPath, fetchAsset } from "../env/assets.ts";
 import { CanvasNode, skia } from "../env/media.ts";
 
@@ -37,7 +38,7 @@ test("relative image URLs resolve against the page's URL into public/, as a brow
   const location = globalThis.location;
   testGlobals.location = new URL("http://localhost/profile");
   try {
-    const owner = `${process.env.GPUIJS_PUBLIC}/images/user/owner.png`;
+    const owner = join(process.env.GPUIJS_PUBLIC, "images", "user", "owner.png");
     expect(assetPath("./images/user/owner.png")).toBe(owner);
     expect(assetPath("/images/user/owner.png")).toBe(owner);
     expect(assetPath("./missing.png")).toBe("./missing.png");
@@ -45,11 +46,12 @@ test("relative image URLs resolve against the page's URL into public/, as a brow
     // the public dir is still the web root, so segments drop until the file hits.
     mkdirSync(`${process.env.GPUIJS_PUBLIC}/static`, { recursive: true });
     writeFileSync(`${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`, "");
-    const swatch = `${process.env.GPUIJS_PUBLIC}/static/ghd_light.svg`;
+    const swatch = join(process.env.GPUIJS_PUBLIC, "static", "ghd_light.svg");
     expect(assetPath("file:///__desktop_app__/static/ghd_light.svg")).toBe(swatch);
     expect(assetPath("file:///__desktop_app__/static/missing.svg")).toBe("file:///__desktop_app__/static/missing.svg");
     // A file: URL naming a real file passes through untouched.
-    expect(assetPath(`file://${owner}`)).toBe(`file://${owner}`);
+    const ownerUrl = pathToFileURL(owner).href;
+    expect(assetPath(ownerUrl)).toBe(ownerUrl);
   } finally {
     testGlobals.location = location;
     rmSync(process.env.GPUIJS_PUBLIC, { recursive: true });

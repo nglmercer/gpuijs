@@ -65,6 +65,7 @@ export interface MenuItem {
 
 export type NativeCall =
   | { t: "menu" | "dockmenu"; items: readonly MenuItem[] }
+  | { t: "tray"; tray: number; state: { icon: string; tooltip: string; items: readonly MenuItem[] } | null }
   | { t: "popup"; req: number; items: readonly MenuItem[]; x?: number | null; y?: number | null }
   | { t: "win" | "app"; op: string; arg?: JsonValue }
   | { t: "dialog"; req: number; kind: string; options?: JsonValue }

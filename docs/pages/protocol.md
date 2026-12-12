@@ -35,6 +35,7 @@ Each is an object tagged by `t`.
 | `bench` | `req`, `rect?` | Answers a benchmark query or settle request |
 | `menu` | `items` | Sets the application menu |
 | `dockmenu` | `items` | Sets the Dock menu |
+| `tray` | `tray`, `state` | Creates or updates the icon identified by `tray`. Its state contains `icon`, `tooltip` and `items`. A null state destroys it. |
 | `popup` | `req`, `items`, `x`, `y` | Shows a context menu at content coordinates in the routed window, or the pointer when either is null. The host answers `menu-closed` with `req`. |
 | `win` | `op`, `arg` | A `Window` method: `setTitle`, `minimize`, `maximize`, `unmaximize`, `setFullScreen`, `close`, `focus`, `show`, `hide`, `setSize`, `setBounds`, `setPosition`, `setAlwaysOnTop` |
 | `app` | `op`, `arg` | An `app` method: `quit`, `hide`, `show`, `focus`, `setName`, `setDockBadge`, `dockBounce`, `cancelDockBounce` |
@@ -119,7 +120,9 @@ All other messages are events with a node `id` (0 is `<html>`), the source nativ
 | `appearance` | `dark` | The system appearance changed |
 | `window` | `name`, `focused`, `maximized`, `minimized`, `fullScreen`, `bounds` | The window's state, named for what prompted it (`ready-to-show`, `focus`, `blur`, `bounds`, `state-change`, `close`); JS derives the Electron events (`resize`, `move`, `maximize`, `minimize`, …) from what changed since the last snapshot |
 | `app` | `name` | An app event (`activate`, `window-all-closed`) |
-| `menu` | `item` | A menu item was chosen (its `commandId`) |
+| `window` | `name: "close-request"` | A native close was requested. JS sends `win` with `op: "close"` unless a listener canceled the event. The host confirms removal with `name: "close"`. |
+| `tray` | `tray`, `name` | Icon registration or activation (`ready`, `unavailable`, `click`) |
+| `menu` | `item`, `tray?`, `triggeredByAccelerator?` | A menu item was chosen (its `commandId`). A tray menu also identifies the icon. Linux application shortcuts set `triggeredByAccelerator` to true. |
 | `menu-closed` | `req` | A context menu closed |
 | `dialog` | `req`, and the result | A dialog closed |
 | `notification` | `req` with `nid` and `nativeId`/`error`, or `nid` with `name` | A `show` was answered, or a desktop signal: `click` (with `action`) or `close` (with `reason`, or `replaced`) for the JS notification `nid` |

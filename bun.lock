@@ -253,6 +253,7 @@
       "optionalDependencies": {
         "@gpuijs/darwin-arm64": "0.1.0",
         "@gpuijs/darwin-x64": "0.1.0",
+        "@gpuijs/win32-x64": "0.1.0",
       },
       "peerDependencies": {
         "react": "^19.3.0",
@@ -270,6 +271,10 @@
     },
     "npm/darwin-x64": {
       "name": "@gpuijs/darwin-x64",
+      "version": "0.1.0",
+    },
+    "npm/win32-x64": {
+      "name": "@gpuijs/win32-x64",
       "version": "0.1.0",
     },
   },
@@ -403,6 +408,8 @@
     "@gpuijs/darwin-arm64": ["@gpuijs/darwin-arm64@workspace:npm/darwin-arm64"],
 
     "@gpuijs/darwin-x64": ["@gpuijs/darwin-x64@workspace:npm/darwin-x64"],
+
+    "@gpuijs/win32-x64": ["@gpuijs/win32-x64@workspace:npm/win32-x64"],
 
     "@internationalized/number": ["@internationalized/number@3.6.9", "", { "dependencies": { "@swc/helpers": "^0.5.0" } }, "sha512-GgWy2caO/+hV9sT/oCTWGHvbjmJMPT9kkXzoKRLnkEq7adghhR7UprhvY9sXrKfrp3NcDfhF6QQHXR1KfQbB8g=="],
 

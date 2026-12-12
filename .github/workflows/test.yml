@@ -33,6 +33,36 @@ jobs:
       - name: Verify Three.js and PixiJS 3D framebuffer readback
         run: bun examples/webgl-demo/pixi-3d-smoke/tools/run.ts --readback-only
 
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 65
+    env:
+      CARGO_BUILD_JOBS: "2"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.3
+      - run: bun install --frozen-lockfile
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) { throw 'fxc.exe missing' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - run: cargo test --locked --release
+      - run: bun run typecheck && bun test src --timeout 15000
+        working-directory: js
+      - run: cargo build --locked --release --bin gpuijs
+      - name: Pack Windows npm host, install it and build a Vue app
+        shell: pwsh
+        run: ./scripts/pack-windows.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win32-x64
+          path: target/windows-pack/gpuijs-win32-x64-*.tgz
+          if-no-files-found: error
+
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

@@ -18,6 +18,7 @@ pub(super) struct BenchState {
     pub(super) injected: HashMap<u64, InputMeasurement>,
     /// When the last commit was applied.
     pub(super) last_commit: Option<Instant>,
+    pub(super) commits: u64,
     /// JS turns that explicitly released a forced-layout presentation hold.
     pub(super) layout_settlements: u64,
     pub(super) startup: Option<StartupWindow>,
@@ -220,8 +221,17 @@ impl Root {
             bench::What::RenderState => {
                 let root = root.read(cx);
                 if let Some(bench) = &root.bench {
+                    // Only a draw started after this commit and submitted to the surface
+                    // counts. An offscreen capture or forced layout alone can't satisfy it.
+                    let timings = window.track_presentations();
+                    let present_ms = bench.last_commit.and_then(|commit| {
+                        let frame = timings.presented_since(commit)?;
+                        Some(frame.present_started.duration_since(commit).as_secs_f64() * 1000.)
+                    });
                     reply.send(json!({
                         "frame": root.frame.get(),
+                        "commits": bench.commits,
+                        "commitToPresentMs": present_ms,
                         "presentationHeld": window.presentation_held(),
                         "layoutSettlements": bench.layout_settlements,
                     }));

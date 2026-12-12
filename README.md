@@ -1,11 +1,11 @@
 # gpuijs
 
-React, Vue and Solid apps rendered natively by [GPUI](https://gpui.rs). The app runs under Bun on gpuijs's host nodes; a Rust host lays it out with the app's CSS (Tailwind included) and draws it on the GPU. macOS and Linux.
+React, Vue and Solid apps rendered natively by [GPUI](https://gpui.rs). The app runs under Bun on gpuijs's host nodes; a Rust host lays it out with the app's CSS (Tailwind included) and draws it on the GPU. Runs on macOS, Linux and [Windows 10/11 x64](docs/pages/shipping.md#windows).
 
 ## Install
 
 ```sh
-bun add @gpuijs/core react   # or vue, solid-js; the prebuilt macOS host comes with it
+bun add @gpuijs/core react   # or vue, solid-js; platform packages supply the macOS and Windows hosts
 bunx gpuijs dev .      # runs src/main.tsx in a native window
 ```
 
@@ -62,6 +62,8 @@ async function open() {
 ```
 
 - **`Window`:** `setTitle`, `minimize`, `restore`, `isMinimized`, `maximize`, `unmaximize`, `isMaximized`, `setFullScreen`, `isFullScreen`, `show`, `hide`, `isVisible`, `close`, `destroy`, `isDestroyed`, `focus`, `isFocused`, `setAlwaysOnTop`, `isAlwaysOnTop`, `getBounds`, `setBounds`, `getPosition`, `setPosition`, `getSize`, `setSize`. Events: `ready-to-show`, `focus`, `blur`, `resize`, `move`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter-full-screen`, `leave-full-screen`, `show`, `hide`, `close`, `closed`.
+- On Linux, `Menu.setApplicationMenu` registers shortcuts such as `CmdOrCtrl+Q` (Ctrl+Q). Use [`Menu.mountApplicationMenu(element)`](docs/pages/menus.md#linux-application-menus) to display the menu inside a window.
+- **`Tray`** adds a Linux or Windows notification-area icon with a tooltip and a menu. See the [close-to-tray example](docs/pages/menus.md#close-to-tray).
 - **`MenuItem`:** `label`, `type` (`normal`, `separator`, `submenu`, `checkbox`, `radio`), `role`, `accelerator`, `enabled`, `visible`, `checked`, `click`.
 - **`dialog`:** `showOpenDialog`, `showSaveDialog`, `showMessageBox`.
 
@@ -91,6 +93,17 @@ ditto -c -k --keepParent "My App.app" app.zip
 xcrun notarytool submit app.zip --keychain-profile <profile> --wait
 xcrun stapler staple "My App.app"
 ```
+
+## Ship a Windows app
+
+On Windows 10 (22H2) or Windows 11 x64, use x64 Bun. A release of `@gpuijs/core` with Windows support installs `@gpuijs/win32-x64` automatically. For an unreleased checkout use the source build above with Rust MSVC, Visual Studio C++ Build Tools and the Windows SDK.
+
+```powershell
+bun js/bin/gpuijs.js build examples/vue-demo
+& .\examples\vue-demo\.gpuijs\vue-demo-windows-x64\bin\vue-demo.exe
+```
+
+Distribute the entire portable directory. See the [Windows build and Vue validation guide](docs/pages/shipping.md#windows).
 
 ## Test
 

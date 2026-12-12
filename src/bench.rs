@@ -18,7 +18,9 @@
 //!   works while the window is occluded, minimized, or under a headless display server).
 //!   Set `"diagnostics":true` to include the native hit, hover and focus state of that frame.
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
-//!   is held. It reads state without requesting a layout or drawing a frame.
+//!   is held. `commits` counts applied commits. `commitToPresentMs` measures the first
+//!   tracked submission drawn after the latest commit, or null until presented.
+//!   Read once before input to start tracking. No layout or draw is requested.
 //! - `{"id":5,"cmd":"startup"}` reads native startup milestones. Set `GPUIJS_BENCH_STARTUP`
 //!   to an empty value to time the first frame, or to an element ID to also time its first frame.
 //!
@@ -29,7 +31,8 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::Shutdown;
-use std::os::unix::net::{UnixListener, UnixStream};
+
+use crate::ipc::{IpcListener, IpcStream};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -187,7 +190,7 @@ impl From<ClickButton> for MouseButton {
 
 struct Client {
     generation: u64,
-    stream: UnixStream,
+    stream: IpcStream,
 }
 
 /// A reply belongs to the client and request that initiated it, even after a driver reconnects.
@@ -224,7 +227,7 @@ impl Drop for BenchServer {
             let _ = client.stream.shutdown(Shutdown::Both);
         }
         // Wake the listener if no client is currently connected.
-        let _ = UnixStream::connect(&self.path);
+        let _ = IpcStream::connect(&self.path);
         let _ = std::fs::remove_file(&self.path);
     }
 }
@@ -238,7 +241,7 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> 
     }
     let path = PathBuf::from(path);
     let _ = std::fs::remove_file(&path);
-    let listener = match UnixListener::bind(&path) {
+    let listener = match IpcListener::bind(&path) {
         Ok(listener) => listener,
         Err(e) => {
             eprintln!(
@@ -257,8 +260,8 @@ pub fn listen(window: u64) -> Option<(UnboundedReceiver<Request>, BenchServer)> 
         // One driver often performs several independent probes. Keep accepting after one
         // disconnects instead of making the socket useless for the rest of the app's run.
         let mut sequence = 0;
-        for (generation, accepted) in (1..).zip(listener.incoming()) {
-            let Ok(stream) = accepted else { break };
+        for generation in 1.. {
+            let Ok(stream) = listener.accept() else { break };
             let Ok(mut slot) = active.lock() else { break };
             if shutdown.load(Ordering::Relaxed) {
                 break;
@@ -525,11 +528,11 @@ mod tests {
 
     #[test]
     fn a_reply_to_a_disconnected_driver_cannot_resolve_a_new_request() {
-        let (_old_reader, old_stream) = UnixStream::pair().unwrap();
+        let (_old_reader, old_stream) = IpcStream::pair().unwrap();
         let clients = Arc::new(Mutex::new(Some(Client { generation: 1, stream: old_stream })));
         let old_reply = Reply { clients: clients.clone(), generation: 1, id: 1 };
 
-        let (reader, stream) = UnixStream::pair().unwrap();
+        let (reader, stream) = IpcStream::pair().unwrap();
         reader.set_read_timeout(Some(std::time::Duration::from_secs(1))).unwrap();
         *clients.lock().unwrap() = Some(Client { generation: 2, stream });
         old_reply.send(json!({ "ms": 12 }));

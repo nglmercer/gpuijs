@@ -7,7 +7,9 @@ import {
   reportHostEvent as hostEvent,
 } from "../../test-fixtures.ts";
 import { expect, test } from "bun:test";
-import { ClipboardItem, Menu, MenuItem, Window, app, argvUrls, clipboard, dialog, wire } from "./native.ts";
+import os from "node:os";
+import path from "node:path";
+import { ClipboardItem, Menu, MenuItem, Tray, Window, app, argvUrls, clipboard, dialog, wire } from "./native.ts";
 
 const sent: AppFrame[] = [];
 const hostCalls: unknown[] = [];
@@ -214,7 +216,12 @@ test("app paths, dock calls and popup coordinates use Electron-shaped arguments"
   expect(sent.at(-2)).toMatchObject({ t: "app", op: "cancelDockBounce", arg: bounce, window: 0 });
   expect(sent.at(-1)).toMatchObject({ t: "popup", x: 120, y: 80, window: Window.getAllWindows()[0].id });
   expect(app.getName()).toBe("Fixture");
-  expect(app.getPath("userData")).toContain("Library/Application Support");
+  const userData = process.platform === "win32"
+    ? path.join(process.env.APPDATA ?? path.join(os.homedir(), "AppData", "Roaming"), "gpuijs")
+    : process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "Application Support", "gpuijs")
+      : path.join(process.env.XDG_DATA_HOME ?? path.join(os.homedir(), ".local", "share"), "gpuijs");
+  expect(app.getPath("userData")).toBe(userData);
   app.setName("gpuijs");
   app.dock.setBadge("");
 });
@@ -291,6 +298,7 @@ test("setAsDefaultProtocolClient asks the host to register and resolves from its
 test("argv URL scanning picks scheme arguments and leaves bundle paths and flags", () => {
   expect(argvUrls(["/usr/bin/bun", ".gpuijs/app.js", "myapp://open/1", "--flag"])).toEqual(["myapp://open/1"]);
   expect(argvUrls(["myapp:open", "https://example.com/x", "not a url", ""])).toEqual(["myapp:open", "https://example.com/x"]);
+  expect(argvUrls(["C:\\Users\\app\\.gpuijs\\app.js", "C:/Users/app/.gpuijs/app.js", "myapp://open"])).toEqual(["myapp://open"]);
   expect(argvUrls()).toEqual([]);
   expect(argvUrls([42, null])).toEqual([]);
 });
@@ -641,4 +649,130 @@ test("window-all-closed is emitted and quits by default only when unhandled", as
   expect(heard).toEqual(["window-all-closed"]);
   expect(sent.length).toBe(before + 1);
   app.off("window-all-closed", listener);
+});
+
+test("a tray coalesces updates, routes live menu callbacks and ignores stale clicks after destroy", async () => {
+  const win = new Window();
+  const tray = new Tray("network-wired");
+  const seen: string[] = [];
+  for (const event of ["ready", "unavailable", "click"]) tray.on(event, () => seen.push(event));
+  expect(tray.isAvailable()).toBe(false);
+  tray.setToolTip("Audio");
+  const menu = Menu.buildFromTemplate([
+    { label: "Show", click: () => win.show() },
+    { label: "Hide", click: () => win.hide() },
+    { type: "separator" },
+    { label: "Quit", click: () => app.quit() },
+  ]);
+  tray.setContextMenu(menu);
+  await tick();
+  const frames = sent.filter(isFrame("tray")).filter(frame => frame.tray === tray.id);
+  expect(frames).toHaveLength(1);
+  const state = frames[0].state!;
+  expect(state).toMatchObject({ icon: "network-wired", tooltip: "Audio" });
+  expect(state.items.map(item => item.label)).toEqual(["Show", "Hide", "", "Quit"]);
+  const report = (name: string) => hostEvent({ type: "tray", tray: tray.id, name });
+  const click = (index: number) => hostEvent({ type: "menu", tray: tray.id, item: state.items[index].id });
+  report("ready");
+  report("ready");
+  report("click");
+  expect(tray.isAvailable()).toBe(true);
+  click(1);
+  expect(win.isVisible()).toBe(false);
+  click(0);
+  expect(win.isVisible()).toBe(true);
+  click(3);
+  expect(sent.at(-1)).toMatchObject({ t: "app", op: "quit" });
+  menu.items[1].enabled = false;
+  await tick();
+  expect(requireFrame(sent.findLast(isFrame("tray")), "tray").state!.items[1].enabled).toBe(false);
+  click(1);
+  expect(win.isVisible()).toBe(true);
+  tray.setContextMenu(null);
+  await tick();
+  expect(requireFrame(sent.findLast(isFrame("tray")), "tray").state!.items).toEqual([]);
+  report("unavailable");
+  expect(tray.isAvailable()).toBe(false);
+  tray.destroy();
+  expect(tray.isDestroyed()).toBe(true);
+  expect(sent.at(-1)).toEqual({ t: "tray", tray: tray.id, state: null });
+  const count = sent.length;
+  tray.destroy();
+  report("ready");
+  click(3);
+  expect(sent).toHaveLength(count);
+  expect(seen).toEqual(["ready", "click", "unavailable"]);
+});
+
+test("a canceled native close keeps the same window alive, and an unavailable tray allows normal close", async () => {
+  const tray = new Tray("audio-card");
+  const win = new Window();
+  await tick();
+  let closes = 0;
+  let closed = 0;
+  win.on("closed", () => closed++);
+  win.on("close", event => {
+    closes++;
+    if (tray.isAvailable()) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  const requestClose = () => hostEvent({ type: "window", window: win.id, name: "close-request" });
+  hostEvent({ type: "tray", tray: tray.id, name: "ready" });
+  requestClose();
+  expect(sent.at(-1)).toMatchObject({ t: "win", window: win.id, op: "hide" });
+  expect(Window.fromId(win.id)).toBe(win);
+  expect([win.isDestroyed(), win.isVisible(), closes, closed]).toEqual([false, false, 1, 0]);
+  win.show();
+  win.close();
+  expect([win.isDestroyed(), win.isVisible(), closes]).toEqual([false, false, 2]);
+  hostEvent({ type: "tray", tray: tray.id, name: "unavailable" });
+  win.show();
+  requestClose();
+  requestClose();
+  expect(sent.at(-1)).toMatchObject({ t: "win", window: win.id, op: "close" });
+  expect([closes, closed]).toEqual([3, 0]);
+  hostEvent({ type: "window", window: win.id, name: "close" });
+  expect([win.isDestroyed(), closes, closed]).toEqual([true, 3, 1]);
+  tray.destroy();
+});
+
+test("destroy bypasses close cancellation and emits closed only on host confirmation", () => {
+  const win = new Window();
+  const seen: string[] = [];
+  win.on("close", event => { seen.push("close"); event.preventDefault(); });
+  win.on("closed", () => seen.push("closed"));
+  win.destroy();
+  expect(seen).toEqual([]);
+  expect(sent.at(-1)).toMatchObject({ t: "win", window: win.id, op: "close" });
+  hostEvent({ type: "window", window: win.id, name: "close" });
+  expect(seen).toEqual(["closed"]);
+});
+
+test("native close still works for implicit DOM windows and windows with no listeners", () => {
+  const win = new Window();
+  for (const id of [win.id, 99999]) {
+    hostEvent({ type: "window", window: id, name: "close-request" });
+    expect(sent.at(-1)).toMatchObject({ t: "win", window: id, op: "close" });
+  }
+});
+
+test("application menu accelerators report their source and clearing unregisters shortcuts", async () => {
+  const seen: boolean[] = [];
+  const menu = Menu.buildFromTemplate([{
+    label: "File",
+    submenu: [{ label: "Quit", accelerator: "CmdOrCtrl+Q", click: (_item, _win, event) => seen.push(event.triggeredByAccelerator) }],
+  }]);
+  Menu.setApplicationMenu(menu);
+  await tick();
+  const id = menu.items[0].submenu!.items[0].commandId;
+  const key = { t: "event", type: "menu", item: id, triggeredByAccelerator: true } as const;
+  hostEvent(key);
+  hostEvent({ ...key, triggeredByAccelerator: false });
+  Menu.setApplicationMenu(null);
+  await tick();
+  hostEvent(key);
+  expect(seen).toEqual([true, false]);
+  expect(sent.findLast(isFrame("menu"))).toEqual({ t: "menu", items: [] });
 });

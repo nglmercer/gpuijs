@@ -2,12 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 // env.ts replaces globals, so each check runs in its own Bun process.
 const run = (code: string): unknown => {
-  const env = new URL("./env.ts", import.meta.url).pathname;
-  const p = Bun.spawnSync(["bun", "-e", `await import(${JSON.stringify(env)}); ${code}`]);
+  const env = new URL("./env.ts", import.meta.url).href;
+  const p = Bun.spawnSync([process.execPath, "-e", `await import(${JSON.stringify(env)}); ${code}`]);
   if (p.exitCode !== 0) throw new Error(p.stderr.toString());
   return JSON.parse(p.stdout.toString());
 };
@@ -108,14 +107,14 @@ test("sessionStorage is a separate in-memory Storage, empty in a fresh run", () 
 test("sibling framework modules see document while IndexedDB initializes", () => {
   const dir = mkdtempSync(join(tmpdir(), "gpuijs-env-order-"));
   try {
-    const env = new URL("./env.ts", import.meta.url).pathname;
+    const env = new URL("./env.ts", import.meta.url).href;
     writeFileSync(join(dir, "capture.js"), `console.log(JSON.stringify([
       typeof document !== "undefined",
       typeof document?.createElement === "function",
       typeof window !== "undefined",
     ]));`);
-    writeFileSync(join(dir, "entry.js"), `import ${JSON.stringify(pathToFileURL(env).href)}; import "./capture.js";`);
-    const p = Bun.spawnSync(["bun", join(dir, "entry.js")], { env: { ...process.env, GPUIJS_DATA_DIR: join(dir, "data") } });
+    writeFileSync(join(dir, "entry.js"), `import ${JSON.stringify(env)}; import "./capture.js";`);
+    const p = Bun.spawnSync([process.execPath, join(dir, "entry.js")], { env: { ...process.env, GPUIJS_DATA_DIR: join(dir, "data") } });
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     expect(JSON.parse(p.stdout.toString())).toEqual([true, true, true]);
   } finally {

@@ -53,6 +53,8 @@ struct WindowsPlatformInner {
 pub(crate) struct WindowsPlatformState {
     callbacks: PlatformCallbacks,
     menus: Vec<OwnedMenu>,
+    menu_actions: Vec<Box<dyn Action>>,
+    hidden_windows: Vec<HWND>,
     jump_list: JumpList,
     // NOTE: standard cursor handles don't need to close.
     pub(crate) current_cursor: Option<HCURSOR>,
@@ -83,6 +85,8 @@ impl WindowsPlatformState {
             current_cursor,
             directx_devices,
             menus: Vec::new(),
+            menu_actions: Vec::new(),
+            hidden_windows: Vec::new(),
         }
     }
 }
@@ -192,6 +196,29 @@ impl WindowsPlatform {
             disable_direct_composition: self.disable_direct_composition,
             directx_devices: (*self.inner.state.borrow().directx_devices).clone(),
         }
+    }
+
+    fn refresh_menu_bar(&self, hwnd: HWND) {
+        let inner = self.inner.clone();
+        // SetMenu may synchronously send WM_SIZE. Wait for the current app update to finish.
+        self.foreground_executor
+            .spawn(async move {
+                if window_from_hwnd(hwnd).is_none() {
+                    return;
+                }
+                let items = inner
+                    .state
+                    .borrow()
+                    .menus
+                    .iter()
+                    .cloned()
+                    .map(OwnedMenuItem::Submenu)
+                    .collect::<Vec<_>>();
+                if let Some(actions) = super::menu::set_bar(hwnd, &items).log_err() {
+                    inner.state.borrow_mut().menu_actions = actions;
+                }
+            })
+            .detach();
     }
 
     fn set_dock_menus(&self, menus: Vec<MenuItem>) {
@@ -365,19 +392,43 @@ impl Platform for WindowsPlatform {
         }
     }
 
-    fn activate(&self, _ignoring_other_apps: bool) {}
-
-    fn hide(&self) {}
-
-    // todo(windows)
-    fn hide_other_apps(&self) {
-        unimplemented!()
+    fn activate(&self, _ignoring_other_apps: bool) {
+        let hidden = std::mem::take(&mut self.inner.state.borrow_mut().hidden_windows);
+        for hwnd in hidden {
+            if self.window_from_hwnd(hwnd).is_some() {
+                unsafe { ShowWindowAsync(hwnd, SW_SHOWNA).ok().log_err() };
+            }
+        }
+        let hwnd = self.find_current_active_window().or_else(|| {
+            self.raw_window_handles
+                .read()
+                .first()
+                .map(|hwnd| hwnd.as_raw())
+        });
+        if let Some(window) = hwnd.and_then(|hwnd| self.window_from_hwnd(hwnd)) {
+            WindowsWindow(window).activate();
+        }
     }
 
-    // todo(windows)
-    fn unhide_other_apps(&self) {
-        unimplemented!()
+    fn hide(&self) {
+        let mut state = self.inner.state.borrow_mut();
+        for hwnd in self
+            .raw_window_handles
+            .read()
+            .iter()
+            .map(|handle| handle.as_raw())
+        {
+            if unsafe { IsWindowVisible(hwnd).as_bool() } && !state.hidden_windows.contains(&hwnd) {
+                state.hidden_windows.push(hwnd);
+                unsafe { ShowWindowAsync(hwnd, SW_HIDE).ok().log_err() };
+            }
+        }
     }
+
+    // Windows has no equivalent of the macOS application menu's Hide Others.
+    fn hide_other_apps(&self) {}
+
+    fn unhide_other_apps(&self) {}
 
     fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
         WindowsDisplay::displays()
@@ -414,6 +465,9 @@ impl Platform for WindowsPlatform {
         let handle = window.get_raw_handle();
         self.raw_window_handles.write().push(handle.into());
 
+        if !self.inner.state.borrow().menus.is_empty() {
+            self.refresh_menu_bar(handle);
+        }
         Ok(Box::new(window))
     }
 
@@ -437,6 +491,23 @@ impl Platform for WindowsPlatform {
 
     fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
         self.inner.state.borrow_mut().callbacks.open_urls = Some(callback);
+    }
+
+    fn prompt(
+        &self,
+        level: PromptLevel,
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
+    ) -> Option<Receiver<usize>> {
+        super::window::task_dialog(
+            &self.foreground_executor,
+            HWND::default(),
+            level,
+            msg,
+            detail,
+            answers,
+        )
     }
 
     fn prompt_for_paths(
@@ -522,6 +593,26 @@ impl Platform for WindowsPlatform {
 
     fn set_menus(&self, menus: Vec<Menu>, _keymap: &Keymap) {
         self.inner.state.borrow_mut().menus = menus.into_iter().map(|menu| menu.owned()).collect();
+        for hwnd in self.raw_window_handles.read().iter() {
+            self.refresh_menu_bar(hwnd.as_raw());
+        }
+    }
+
+    fn popup_menu(
+        &self,
+        items: Vec<MenuItem>,
+        _: &Keymap,
+        at: Option<(f64, f64)>,
+    ) -> Box<dyn FnOnce()> {
+        let inner = self.inner.clone();
+        let owner = self.find_current_active_window();
+        Box::new(move || {
+            let Some(hwnd) = owner else { return };
+            let items = items.into_iter().map(MenuItem::owned).collect::<Vec<_>>();
+            if let Some(Some(action)) = super::menu::popup(hwnd, &items, at).log_err() {
+                inner.dispatch_menu_action(action);
+            }
+        })
     }
 
     fn get_menus(&self) -> Option<Vec<OwnedMenu>> {
@@ -704,6 +795,7 @@ impl WindowsPlatformInner {
         let handled = match msg {
             WM_GPUI_CLOSE_ONE_WINDOW
             | WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD
+            | WM_GPUI_MENU_ACTION
             | WM_GPUI_DOCK_MENU_ACTION
             | WM_GPUI_KEYBOARD_LAYOUT_CHANGED
             | WM_GPUI_GPU_DEVICE_LOST => self.handle_gpui_events(msg, wparam, lparam),
@@ -729,6 +821,12 @@ impl WindowsPlatformInner {
                 Some(0)
             }
             WM_GPUI_TASK_DISPATCHED_ON_MAIN_THREAD => self.run_foreground_task(),
+            WM_GPUI_MENU_ACTION => {
+                let idx = (lparam.0 as usize).checked_sub(1)?;
+                let action = self.state.borrow().menu_actions.get(idx)?.boxed_clone();
+                self.dispatch_menu_action(action);
+                Some(0)
+            }
             WM_GPUI_DOCK_MENU_ACTION => self.handle_dock_action_event(lparam.0 as _),
             WM_GPUI_KEYBOARD_LAYOUT_CHANGED => self.handle_keyboard_layout_change(),
             WM_GPUI_GPU_DEVICE_LOST => self.handle_device_lost(lparam),
@@ -757,6 +855,14 @@ impl WindowsPlatformInner {
             runnable.run();
         }
         Some(0)
+    }
+
+    fn dispatch_menu_action(&self, action: Box<dyn Action>) {
+        let callback = self.state.borrow_mut().callbacks.app_menu_action.take();
+        if let Some(mut callback) = callback {
+            callback(&*action);
+            self.state.borrow_mut().callbacks.app_menu_action = Some(callback);
+        }
     }
 
     fn handle_dock_action_event(&self, action_idx: usize) -> Option<isize> {
@@ -971,9 +1077,11 @@ fn file_open_dialog(
             folder_dialog.SetFolder(&path_item)?;
         }
 
-        if folder_dialog.Show(window).is_err() {
-            // User cancelled
-            return Ok(None);
+        if let Err(error) = folder_dialog.Show(window) {
+            if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(error.into());
         }
     }
 
@@ -986,8 +1094,10 @@ fn file_open_dialog(
     let mut paths = Vec::with_capacity(file_count as usize);
     for i in 0..file_count {
         let item = unsafe { results.GetItemAt(i)? };
-        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)?.to_string()? };
-        paths.push(PathBuf::from(path));
+        let path = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH)? };
+        let text = unsafe { path.to_string() };
+        unsafe { CoTaskMemFree(Some(path.0 as _)) };
+        paths.push(PathBuf::from(text?));
     }
 
     Ok(Some(paths))
@@ -1054,9 +1164,11 @@ fn file_save_dialog(
             dialog.SetTitle(&HSTRING::from(title.as_str()))?;
         }
         dialog.SetFileTypes(&filter_specs)?;
-        if dialog.Show(window).is_err() {
-            // User cancelled
-            return Ok(None);
+        if let Err(error) = dialog.Show(window) {
+            if error.code() == HRESULT::from_win32(ERROR_CANCELLED.0) {
+                return Ok(None);
+            }
+            return Err(error.into());
         }
     }
     let shell_item = unsafe { dialog.GetResult()? };

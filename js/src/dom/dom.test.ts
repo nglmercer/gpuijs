@@ -12,10 +12,10 @@ let host: net.Socket;
 const loaded: unknown[] = [];
 if (process.env.GPUIJS_DOM_CHECKS) {
   // Accepts the connection, sends font metrics, discards what JS sends; `host.write` sends events.
-  const sock = join(tmpdir(), `gpuijs-dom-${process.pid}.sock`);
+  const sock = process.platform === "win32" ? `\\\\.\\pipe\\gpuijs-dom-${process.pid}` : join(tmpdir(), `gpuijs-dom-${process.pid}.sock`);
   net.createServer((c) => ((host = c), c.write(JSON.stringify({ t: "metrics", regular: null, bold: null }) + "\n"))).listen(sock);
   await new Promise((r) => setTimeout(r, 50));
-  Object.assign(process.env, { GPUIJS_SOCKET: sock, GPUIJS_IN: "/dev/null" });
+  Object.assign(process.env, { GPUIJS_SOCKET: sock, GPUIJS_IN: process.platform === "win32" ? "NUL" : "/dev/null" });
   await import("../env/env.ts");
   document.addEventListener("DOMContentLoaded", () => loaded.push("DOMContentLoaded"));
   addEventListener("load", () => loaded.push("load"));
@@ -29,6 +29,33 @@ const fromHost = async (msg: RendererReport) => {
 };
 
 const checks = {
+  "in-window application menus use live items and release their container": async () => {
+    const { Menu } = await import("../native/native.ts");
+    const holder = document.createElement("div");
+    document.body.appendChild(holder);
+    const seen: boolean[] = [];
+    const menu = Menu.buildFromTemplate([{ label: "View", submenu: [
+      { label: "Hidden", visible: false },
+      { label: "Disabled", enabled: false, click: () => seen.push(false) },
+      { type: "separator" },
+      { label: "Grid", type: "checkbox", click: (item, _, event) => seen.push(item.checked && !event.triggeredByAccelerator) },
+    ] }]);
+    Menu.setApplicationMenu(menu);
+    const dispose = Menu.mountApplicationMenu(holder);
+    await Promise.resolve();
+    holder.querySelector("button")!.click();
+    const buttons = holder.querySelectorAll("button");
+    if (buttons.length !== 3 || !buttons[1].disabled) return false;
+    buttons[1].click();
+    buttons[2].click();
+    if (holder.querySelector('[role="menu"]') || String(seen) !== "true") return false;
+    menu.items[0].visible = false;
+    await Promise.resolve();
+    if (holder.querySelector("button")) return false;
+    dispose();
+    Menu.setApplicationMenu(null);
+    return holder.childNodes.length === 0;
+  },
   "documentElement styles the real root node": () => {
     document.documentElement.style.setProperty("zoom", "1.5");
     const root = document.body.parentNode;
@@ -366,7 +393,7 @@ if (process.env.GPUIJS_DOM_CHECKS) {
 }
 
 test("DOM APIs work as in a browser", () => {
-  const p = Bun.spawnSync(["bun", import.meta.path], { env: { ...process.env, GPUIJS_DOM_CHECKS: "1" } });
+  const p = Bun.spawnSync([process.execPath, import.meta.path], { env: { ...process.env, GPUIJS_DOM_CHECKS: "1" } });
   if (p.exitCode !== 0) throw new Error(p.stderr.toString());
   expect<unknown>(JSON.parse(p.stdout.toString().trim().split("\n").at(-1)!)).toEqual([]);
 });

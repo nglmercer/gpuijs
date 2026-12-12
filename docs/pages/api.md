@@ -17,7 +17,7 @@ import {
   ResizeObserver, requestAnimationFrame, cancelAnimationFrame, visibilityState,
   setRootClass, setRootAttribute, prefersDark,
   measureText, assetPath, fetchAsset,
-  Window, Menu, MenuItem, app, dialog, Notification, clipboard, ClipboardItem,
+  Window, Menu, MenuItem, Tray, app, dialog, Notification, clipboard, ClipboardItem,
 } from "@gpuijs/core/react" // or gpuijs/vue, gpuijs/solid
 ```
 
@@ -236,6 +236,19 @@ win.setPosition(x: number, y: number): void
 
 `Window` is a Node `EventEmitter` for `ready-to-show`, `focus`, `blur`, `resize`, `move`, `maximize`, `unmaximize`, `minimize`, `restore`, `enter-full-screen`, `leave-full-screen`, `show`, `hide`, `close` and `closed`. `resize` fires only when the size changes (`move` covers position-only changes); a minimized window reports `isVisible() === true` and `isMinimized() === true`. On Linux/Wayland the compositor reports neither position nor minimized state, so `move`/`minimize`/`restore` don't fire there and `getPosition()` is `[0, 0]`; on macOS `minimize()` works but GPUI doesn't surface miniaturize state yet. Details and caveats: [Window](window.html#events).
 
+### `Tray`
+
+```ts
+new Tray(icon: string): Tray
+tray.setToolTip(text: string): void
+tray.setContextMenu(menu: Menu | null): void
+tray.isAvailable(): boolean
+tray.isDestroyed(): boolean
+tray.destroy(): void
+```
+
+A Linux StatusNotifierItem or Windows notification-area icon. The tray emits `ready`, `unavailable` and `click`. Only cancel a window’s `close` with `event.preventDefault()` when the user has a way to show it again. See [Close to tray](menus.html#close-to-tray).
+
 ### `dialog`
 
 ```ts
@@ -292,8 +305,9 @@ A desktop notification, following the web Notifications API subset toast librari
 Differences from browsers, honestly:
 
 - **Permission is always `"granted"`** and `requestPermission()` resolves it at once. There's no prompt: the app owns the desktop session, so showing a notification needs nothing more. Code that asks first, as browser code must, works unchanged.
-- **Linux only, for now.** Notifications go to the `org.freedesktop.Notifications` service on the session bus, so a desktop notification daemon must be running (the usual GNOME/KDE/Xfce ones are). With no bus or daemon, the instance fires `error`. On macOS there is no notification machinery wired yet (it needs `UNUserNotificationCenter` and bundle entitlements), so showing fires `error` there too.
-- **`icon` is passed through** as the freedesktop `app_icon`: an icon-theme name or an absolute path. `http(s)` URLs are not fetched.
+- **Windows** uses WinRT toasts. The host registers an app display name under the current user's `Software\Classes\AppUserModelId` key when the first toast is requested. It accepts absolute local icon paths and honors `silent`. System notification settings may suppress banners. Clicks return to the running app.
+- **Linux** notifications go to the `org.freedesktop.Notifications` service on the session bus, so a desktop notification daemon must be running (the usual GNOME/KDE/Xfce ones are). With no bus or daemon, the instance fires `error`. On macOS there is no notification machinery wired yet (it needs `UNUserNotificationCenter` and bundle entitlements), so showing fires `error` there too.
+- **On Linux, `icon` is passed through** as the freedesktop `app_icon`: an icon-theme name or an absolute path. `http(s)` URLs are not fetched.
 - **`silent`** maps to the daemon's `suppress-sound` hint; whether a sound plays is still the daemon's call.
 - **`body` is plain text.** When the daemon advertises `body-markup` (queried once per connection), the host XML-escapes the body before sending it, so tags and entities in it display literally instead of being interpreted as markup.
 - Only the body click (`"default"` action) is offered — no custom action buttons.

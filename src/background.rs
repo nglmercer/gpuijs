@@ -153,6 +153,23 @@ pub fn quad(layer: &BgLayer, tile: Bounds<Pixels>) -> (Bounds<Pixels>, Backgroun
     }
 }
 
+/// A repeated hard stop against transparent paints a stripe. Merge adjacent tiles
+/// along the stripe so large grids don't shade two full transparent layers per frame.
+fn stripe(layer: &BgLayer, tile: Size<Pixels>) -> Option<(bool, Pixels, Hsla)> {
+    let BgShape::Linear(angle) = layer.shape else { return None };
+    let [(color, Some(start)), (clear, Some(end))] = layer.stops.as_slice() else { return None };
+    if layer.repeating || start != end || clear.a != 0.0 {
+        return None;
+    }
+    let (vertical, span) = match angle {
+        90.0 if layer.repeat[1] => (true, tile.width),
+        180.0 if layer.repeat[0] => (false, tile.height),
+        _ => return None,
+    };
+    let thickness = px(resolve(*start, span.into()));
+    (thickness > px(0.) && thickness <= span).then_some((vertical, thickness, *color))
+}
+
 /// Paints `layers` (top first) over `bounds`; a layer filling it once takes its corner radii.
 // shortcut: tiles of a smaller layer ignore the corner radii; the box clips them square.
 pub fn paint(
@@ -182,6 +199,22 @@ pub fn paint(
             let ys = visible_tiles(height, tile_size.height, layer.at[1], layer.repeat[1], from.y, to.y);
             if xs.count == 0 || ys.count == 0 {
                 continue;
+            }
+            if (xs.count > 1 || ys.count > 1)
+                && let Some((vertical, thickness, color)) = stripe(layer, tile_size)
+            {
+                let axis = if vertical { xs } else { ys };
+                if axis.count <= MAX_VISIBLE_TILES {
+                    for offset in axis.origins() {
+                        let band = if vertical {
+                            Bounds::new(point(bounds.origin.x + offset, visible.origin.y), size(thickness, visible.size.height))
+                        } else {
+                            Bounds::new(point(visible.origin.x, bounds.origin.y + offset), size(visible.size.width, thickness))
+                        };
+                        window.paint_quad(fill(band, color));
+                    }
+                    continue;
+                }
             }
             if xs.count.saturating_mul(ys.count) > MAX_VISIBLE_TILES {
                 crate::css::warn_once("background gradient layers over 8192 visible tiles are not drawn");
@@ -257,6 +290,24 @@ mod tests {
 
     fn layer(shape: BgShape, stops: Vec<(Hsla, Option<Lp>)>, repeating: bool) -> BgLayer {
         BgLayer { shape, stops, repeating, size: [None, None], at: [Lp::Px(0.0); 2], repeat: [true; 2], space: gpui::ColorSpace::Srgb }
+    }
+
+    #[test]
+    fn only_hard_transparent_edges_merge_across_repeated_tiles() {
+        let tile = size(px(24.), px(16.));
+        let color = gpui::black();
+        let mut grid = layer(
+            BgShape::Linear(90.),
+            vec![(color, Some(Lp::Px(1.))), (gpui::transparent_black(), Some(Lp::Px(1.)))],
+            false,
+        );
+        assert_eq!(stripe(&grid, tile), Some((true, px(1.), color)));
+        grid.repeat[1] = false;
+        assert_eq!(stripe(&grid, tile), None);
+        grid.shape = BgShape::Linear(180.);
+        assert_eq!(stripe(&grid, tile), Some((false, px(1.), color)));
+        grid.stops[1].1 = Some(Lp::Px(2.));
+        assert_eq!(stripe(&grid, tile), None);
     }
 
     #[test]

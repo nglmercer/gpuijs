@@ -24,11 +24,11 @@ gpuijs splits an app between a JavaScript process that runs the UI framework (Re
 
 ## Two processes
 
-**The host** (`src/main.rs`) is the process you launch. In development the CLI runs `gpuijs .gpuijs/app.js`, with the host from the installed `@gpuijs/darwin-*` package (`target/debug/gpuijs` in a gpuijs checkout). In a packaged app the host is the bundle's executable and finds the compiled sidecar in `Contents/Resources`.
+**The host** (`src/main.rs`) is the process you launch. In development the CLI runs `gpuijs .gpuijs/app.js`, with the host from the installed `@gpuijs/darwin-*` or `@gpuijs/win32-x64` package (`target/debug/gpuijs` in a gpuijs checkout). In a packaged app the host is the bundle's executable and finds the compiled sidecar in `Contents/Resources` on macOS or `Resources` on Windows and Linux.
 
 At startup, the host:
 
-1. Binds a Unix socket and creates two named pipes in the temp directory, all named after its PID.
+1. On Unix, binds a socket and creates two FIFOs in the temp directory. On Windows, creates three local byte-mode named pipes under `\\.\pipe\`. Each endpoint includes the host PID.
 2. Spawns the app under Bun, passing their paths as `GPUIJS_SOCKET`, `GPUIJS_IN` and `GPUIJS_SYNC`.
 3. Starts reading the input pipe on a thread, because the app writes its first messages (the stylesheet) as soon as it starts.
 4. Waits for the app to connect, failing fast if the app exits first.
@@ -43,7 +43,7 @@ Their lifetimes are linked. Closing one window tears down only its tree. When th
 | Channel | Direction | Format | Why it's separate |
 | --- | --- | --- | --- |
 | `GPUIJS_IN` (named pipe) | app → host | Frames: a 1-byte kind, a 4-byte length and a 4-byte window id, then a JSON message (kind 0) or a binary commit (kind 1) | Written with **blocking** writes, so every message is out before the app blocks for a layout answer. A socket write could sit in Bun's event loop. |
-| `GPUIJS_SOCKET` (Unix socket) | host → app | Newline-delimited JSON | Events, measured rects, window state and dialog results, read on the app's event loop |
+| `GPUIJS_SOCKET` (Unix socket or Windows named pipe) | host → app | Newline-delimited JSON | Events, measured rects, window state and dialog results, read on the app's event loop |
 | `GPUIJS_SYNC` (named pipe) | host → app | One JSON line per request | Answers to forced layouts, which the app reads with a **blocking** read |
 
 stdout and stderr stay free for your `console.log`. [Wire protocol](protocol.html) documents every message.

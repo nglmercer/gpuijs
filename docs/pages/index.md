@@ -1,6 +1,6 @@
 # Introduction
 
-gpuijs runs React, Vue and Solid apps as native macOS apps, drawn on the GPU by [GPUI](https://gpui.rs), the UI framework behind the Zed editor. You write an ordinary app with ordinary CSS (Tailwind included). gpuijs lays it out and paints it natively. There is no browser engine and no WebView.
+gpuijs runs React, Vue and Solid apps as native desktop apps, drawn on the GPU by [GPUI](https://gpui.rs), the UI framework behind the Zed editor. You write an ordinary app with ordinary CSS (Tailwind included). gpuijs lays it out and paints it natively. There is no browser engine and no WebView.
 
 Each framework has its own entry point. Import it first in `src/main.*` and hand it your root component:
 
@@ -58,7 +58,7 @@ Read [Architecture](architecture.html) for the full picture.
 gpuijs is early software.
 
 > [!WARNING]
-> gpuijs targets **macOS and Linux**. The GPU features (backdrop blur, CSS filters, group opacity, inset shadows, gradients) run in a patched copy of GPUI, Metal on macOS and Vulkan on Linux. Prebuilt hosts and `gpuijs build` packaging are macOS-first; on Linux, run the host from source (`cargo build`).
+> gpuijs targets **macOS, Linux and [Windows x64](shipping.html#windows)**. The GPU features (backdrop blur, CSS filters, group opacity, inset shadows, gradients) run in a patched copy of GPUI, Metal on macOS and Vulkan on Linux. Windows uses Direct3D 11. Some effects, including group compositing and blur, depend on the renderer. Prebuilt hosts and `gpuijs build` packaging are macOS-first; on Linux, run the host from source (`cargo build`).
 
 It is not a browser. Your components run unchanged, but it renders to a native tree, not a DOM. Code that expects a nested iframe document, shadow DOM, or exact browser layout behavior won't work. Apps can opt into a [display-only iframe provider](elements.html#iframes-with-an-optional-provider) for previews. [Troubleshooting](troubleshooting.html) lists the known gaps.
 

@@ -401,25 +401,56 @@ impl DirectWriteState {
         } else {
             &self.custom_font_collection
         };
-        let fontset = unsafe { collection.GetFontSet().log_err()? };
-        let font = unsafe {
-            fontset
-                .GetMatchingFonts(
+        let matches = unsafe {
+            collection.GetFontSet().and_then(|set| {
+                set.GetMatchingFonts(
                     &HSTRING::from(family_name),
                     font_weight.into(),
                     DWRITE_FONT_STRETCH_NORMAL,
                     font_style.into(),
                 )
-                .log_err()?
+            })
         };
-        let total_number = unsafe { font.GetFontCount() };
+        let total_number = matches
+            .as_ref()
+            .map_or(1, |set| unsafe { set.GetFontCount() });
         for index in 0..total_number {
-            let Some(font_face_ref) = (unsafe { font.GetFontFaceReference(index).log_err() })
-            else {
-                continue;
-            };
-            let Some(font_face) = (unsafe { font_face_ref.CreateFontFace().log_err() }) else {
-                continue;
+            let font_face = if let Ok(set) = &matches {
+                let Some(face) = (unsafe {
+                    set.GetFontFaceReference(index)
+                        .and_then(|face| face.CreateFontFace())
+                        .log_err()
+                }) else {
+                    continue;
+                };
+                face
+            } else {
+                // gpuijs patch: some DirectWrite implementations expose IDWriteFontCollection1
+                // but lack font sets. Use the original collection API to match the family.
+                let collection: IDWriteFontCollection = collection.cast().ok()?;
+                let mut family = 0;
+                let mut found = BOOL::default();
+                unsafe {
+                    collection
+                        .FindFamilyName(&HSTRING::from(family_name), &mut family, &mut found)
+                        .ok()?;
+                    if !found.as_bool() {
+                        return None;
+                    }
+                    collection
+                        .GetFontFamily(family)
+                        .ok()?
+                        .GetFirstMatchingFont(
+                            font_weight.into(),
+                            DWRITE_FONT_STRETCH_NORMAL,
+                            font_style.into(),
+                        )
+                        .ok()?
+                        .CreateFontFace()
+                        .ok()?
+                        .cast::<IDWriteFontFace3>()
+                        .ok()?
+                }
             };
             let Some(identifier) = get_font_identifier(&font_face, &self.components.locale) else {
                 continue;

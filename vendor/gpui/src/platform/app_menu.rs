@@ -147,11 +147,14 @@ impl MenuItem {
                 name,
                 action,
                 os_action,
-                ..
+                checked,
+                disabled,
             } => OwnedMenuItem::Action {
                 name: name.into(),
                 action,
                 os_action,
+                checked,
+                disabled,
             },
             MenuItem::SystemMenu(os_menu) => OwnedMenuItem::SystemMenu(os_menu.owned()),
         }
@@ -202,6 +205,10 @@ pub enum OwnedMenuItem {
         /// The OS Action that corresponds to this action, if any
         /// See [`OsAction`] for more information
         os_action: Option<OsAction>,
+        /// Whether the native menu displays a checkmark.
+        checked: bool,
+        /// Whether the item is unavailable.
+        disabled: bool,
     },
 }
 
@@ -214,10 +221,14 @@ impl Clone for OwnedMenuItem {
                 name,
                 action,
                 os_action,
+                checked,
+                disabled,
             } => OwnedMenuItem::Action {
                 name: name.clone(),
                 action: action.boxed_clone(),
                 os_action: *os_action,
+                checked: *checked,
+                disabled: *disabled,
             },
             OwnedMenuItem::SystemMenu(os_menu) => OwnedMenuItem::SystemMenu(os_menu.clone()),
         }

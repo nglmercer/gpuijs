@@ -51,8 +51,9 @@ struct Background {
     uint color_space;
     Hsla solid;
     float gradient_angle_or_pattern_height;
-    LinearColorStop colors[2];
-    uint pad;
+    LinearColorStop colors[16];
+    uint stop_count;
+    float repeat;
 };
 
 struct GradientColor {
@@ -302,8 +303,8 @@ float quad_sdf(float2 pt, Bounds bounds, Corners corner_radii) {
     return quad_sdf_impl(corner_center_to_point, corner_radius);
 }
 
-GradientColor prepare_gradient_color(uint tag, uint color_space, Hsla solid, LinearColorStop colors[2]) {
-    GradientColor output;
+GradientColor prepare_gradient_color(uint tag, uint color_space, Hsla solid, LinearColorStop colors[16]) {
+    GradientColor output = (GradientColor)0;
     if (tag == 0 || tag == 2) {
         output.solid = hsla_to_rgba(solid);
     } else if (tag == 1) {
@@ -338,46 +339,44 @@ float4 gradient_color(Background background,
         case 0:
             color = solid_color;
             break;
-        case 1: {
-            // -90 degrees to match the CSS gradient angle.
-            float gradient_angle = background.gradient_angle_or_pattern_height;
-            float radians = (fmod(gradient_angle, 360.0) - 90.0) * (M_PI_F / 180.0);
-            float2 direction = float2(cos(radians), sin(radians));
-
-            // Expand the short side to be the same as the long side
-            if (bounds.size.x > bounds.size.y) {
-                direction.y *= bounds.size.y / bounds.size.x;
-            } else {
-                direction.x *=  bounds.size.x / bounds.size.y;
-            }
-
-            // Get the t value for the linear gradient with the color stop percentages.
+        case 1:
+        case 3:
+        case 4: {
+            float angle = background.gradient_angle_or_pattern_height;
             float2 half_size = bounds.size * 0.5;
-            float2 center = bounds.origin + half_size;
-            float2 center_to_point = position - center;
-            float t = dot(center_to_point, direction) / length(direction);
-            // Check the direct to determine the use x or y
-            if (abs(direction.x) > abs(direction.y)) {
-                t = (t + half_size.x) / bounds.size.x;
+            float2 d = position - bounds.origin - half_size;
+            float t;
+            if (background.tag == 1) {
+                float radians = angle * M_PI_F / 180.0;
+                float2 direction = float2(sin(radians), -cos(radians));
+                t = dot(d, direction) / max(dot(bounds.size, abs(direction)), 1e-6) + 0.5;
+            } else if (background.tag == 3) {
+                t = angle > 0.5 ? length(d) / length(half_size) : length(d / half_size) / 1.41421356;
             } else {
-                t = (t + half_size.y) / bounds.size.y;
+                t = frac(atan2(d.x, -d.y) / (2.0 * M_PI_F) - angle / 360.0);
             }
-
-            // Adjust t based on the stop percentages
-            t = (t - background.colors[0].percentage)
-                / (background.colors[1].percentage
-                - background.colors[0].percentage);
-            t = clamp(t, 0.0, 1.0);
-
-            switch (background.color_space) {
-                case 0:
-                    color = lerp(color0, color1, t);
-                    break;
-                case 1: {
-                    float4 oklab_color = lerp(color0, color1, t);
-                    color = oklab_to_srgb(oklab_color);
-                    break;
+            if (background.repeat > 0.0) {
+                t = frac(t / background.repeat);
+            }
+            uint count = clamp(background.stop_count, 2u, 16u);
+            uint i = 0u;
+            while (i + 2u < count && t > background.colors[i + 1u].percentage) {
+                i++;
+            }
+            LinearColorStop a = background.colors[i];
+            LinearColorStop b = background.colors[i + 1u];
+            t = saturate((t - a.percentage) / max(b.percentage - a.percentage, 1e-6));
+            if (i > 0 || background.tag != 1) {
+                color0 = hsla_to_rgba(a.color);
+                color1 = hsla_to_rgba(b.color);
+                if (background.color_space == 1) {
+                    color0 = srgb_to_oklab(color0);
+                    color1 = srgb_to_oklab(color1);
                 }
+            }
+            color = lerp(color0, color1, t);
+            if (background.color_space == 1) {
+                color = oklab_to_srgb(color);
             }
             break;
         }
@@ -464,6 +463,7 @@ struct Quad {
     uint border_style;
     Bounds bounds;
     Bounds content_mask;
+    Corners content_mask_radii;
     Background background;
     Hsla border_color;
     Corners corner_radii;
@@ -819,6 +819,7 @@ struct Shadow {
     Bounds bounds;
     Corners corner_radii;
     Bounds content_mask;
+    Corners content_mask_radii;
     Hsla color;
     uint inset;
     Bounds clip_bounds;
@@ -1004,6 +1005,7 @@ struct Underline {
     uint pad;
     Bounds bounds;
     Bounds content_mask;
+    Corners content_mask_radii;
     Hsla color;
     float thickness;
     uint wavy;
@@ -1078,6 +1080,7 @@ struct MonochromeSprite {
     uint pad;
     Bounds bounds;
     Bounds content_mask;
+    Corners content_mask_radii;
     Hsla color;
     AtlasTile tile;
     TransformationMatrix transformation;
@@ -1135,6 +1138,7 @@ struct PolychromeSprite {
     float opacity;
     Bounds bounds;
     Bounds content_mask;
+    Corners content_mask_radii;
     Corners corner_radii;
     AtlasTile tile;
 };

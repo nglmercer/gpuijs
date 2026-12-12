@@ -47,7 +47,133 @@ async function checkPixels(bench: BenchCommands, path: string, samples: readonly
 }
 
 export function renderSurfaceProbes(runtime: Runtime, bench: BenchCommands, png: string): Probe[] {
+  const inject = async (input: Record<string, unknown>) => {
+    const reply = await bench.cmd({ cmd: "input", acknowledge: true, input }, 2000);
+    equal(reply.injected, true);
+  };
   return [
+    { name: "Surfaces · A single click presents a new dialog with the pointer stationary", async run(signal) {
+      const button = document.createElement("button");
+      button.textContent = "Shortcuts";
+      button.style.cssText = "position:fixed;left:10px;top:10px;width:120px;height:40px;z-index:999";
+      const dialog = document.createElement("section");
+      dialog.style.cssText = "position:fixed;inset:80px;z-index:999;background:#0d9488";
+      const opened = new Promise<void>(resolve => {
+        button.addEventListener("click", () => {
+          document.body.append(dialog);
+          resolve();
+        }, { once: true });
+      });
+      document.body.append(button);
+      try {
+        await untilFrame(signal);
+        equal(button.getBoundingClientRect().left, 10);
+        const before = await bench.cmd({ cmd: "renderstate" }, 500);
+        await inject({ kind: "click", x: 60, y: 30 });
+        await opened;
+        // No animation frame, layout read, capture or second input. A single
+        // read-only observation must find the dialog commit already presented.
+        await Bun.sleep(350);
+        const after = await bench.cmd({ cmd: "renderstate" }, 500);
+        equal(after.commits, Number(before.commits) + 1);
+        if (typeof after.commitToPresentMs !== "number" || after.commitToPresentMs > 250) {
+          throw new Error(`Dialog did not present within 250 ms of the commit: ${JSON.stringify(after)}`);
+        }
+      } finally {
+        button.remove();
+        dialog.remove();
+      }
+    } },
+    { name: "Surfaces · Padded rail, tab, footer and close buttons receive native clicks above a field", timeoutMs: 8000, async run(signal) {
+      const root = document.createElement("div");
+      root.style.cssText = "position:absolute;top:20px;left:20px;width:360px;height:180px";
+      const behind = document.createElement("input");
+      behind.style.cssText = "position:absolute;inset:0;width:100%;height:100%";
+      const panel = document.createElement("div");
+      panel.style.cssText = "position:absolute;inset:0;z-index:999;background:#eff3f8";
+      const events: string[] = [];
+      behind.addEventListener("focus", () => events.push("background focus"));
+      const button = (name: string, left: number, top: number, width: number, icon = false) => {
+        const el = document.createElement("button");
+        el.style.cssText = `position:absolute;left:${left}px;top:${top}px;width:${width}px;height:36px;`
+          + "box-sizing:border-box;border:0;padding:8px;display:flex;align-items:center;justify-content:center;background:#0d9488";
+        if (icon) {
+          const image = document.createElement("img");
+          image.src = "data:image/svg+xml," + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12"><path d="M1 1L11 11M1 11L11 1" stroke="white"/></svg>');
+          image.style.cssText = "width:12px;height:12px";
+          image.alt = name;
+          el.append(image);
+        } else el.textContent = name;
+        el.addEventListener("click", () => events.push(name));
+        panel.append(el);
+      };
+      button("Relay", 0, 0, 36, true);
+      button("Shortcuts", 0, 36, 36, true);
+      button("Receiver", 60, 0, 120);
+      button("Save", 220, 140, 120);
+      button("Close", 320, 0, 36, true);
+      const field = document.createElement("input");
+      field.style.cssText = "position:absolute;left:60px;top:72px;width:270px;height:36px";
+      panel.append(field);
+      root.append(behind, panel);
+      document.body.append(root);
+      try {
+        // Sample the painted padding directly. Using layout reads for both the
+        // expected point and the click could hide a shifted row of hitboxes.
+        const points = [
+          [22, 53, "Relay"], [53, 58, "Shortcuts"], [198, 38, "Receiver"],
+          [242, 178, "Save"], [373, 22, "Close"],
+        ] as const;
+        await checkPixels(bench, png, points.map(([x, y]) => [x, y, teal]), signal);
+        for (const [x, y, expected] of points) {
+          await inject({ kind: "click", x, y });
+          while (!events.length) await untilFrame(signal);
+          equal(events.splice(0), [expected]);
+        }
+        await inject({ kind: "click", x: 215, y: 110 });
+        await inject({ kind: "key", text: "h" });
+        while (!field.value) await untilFrame(signal);
+        equal([field.value, document.activeElement === field, events], ["h", true, []]);
+      } finally { root.remove(); }
+    } },
+    { name: "Surfaces · Percentage-centered dialogs stay above their backdrop after input and tab changes", timeoutMs: 10000, async run(signal) {
+      for (const position of ["fixed", "absolute"]) {
+        const backdrop = document.createElement("div");
+        backdrop.style.cssText = "position:fixed;inset:0;background:#0009;z-index:999";
+        backdrop.addEventListener("pointerdown", event => {
+          if (event.target === backdrop) backdrop.remove();
+        });
+        const panel = document.createElement("section");
+        panel.style.cssText = `position:${position};left:50%;top:50%;transform:translate(-50%,-50%);`
+          + "width:280px;height:160px;overflow:hidden;background:#eff3f8";
+        const input = document.createElement("input");
+        input.style.cssText = "position:absolute;left:20px;top:20px;width:200px;height:36px";
+        const tab = document.createElement("button");
+        tab.style.cssText = "position:absolute;left:20px;top:76px;width:110px;height:36px";
+        tab.textContent = "Patchbay";
+        input.addEventListener("input", () => {
+          if (input.value === "undo") panel.style.background = "#0d9488";
+        });
+        tab.addEventListener("click", () => { panel.style.background = "#df353d"; });
+        panel.append(input, tab);
+        backdrop.append(panel);
+        document.body.append(backdrop);
+        try {
+          // Use viewport coordinates for both picking and paint. A broken layout must
+          // not move our assertions along with the dialog.
+          const x = innerWidth / 2, y = innerHeight / 2;
+          const check = (color: Color) => checkPixels(bench, png, [[x + 120, y, color]], signal);
+          await check(background);
+          await inject({ kind: "click", x: x - 60, y: y - 42 });
+          for (const text of "undo") await inject({ kind: "key", text });
+          await check(teal);
+          equal(document.activeElement === input, true);
+          await inject({ kind: "click", x: x - 60, y: y + 14 });
+          await check(red);
+          equal(backdrop.isConnected, true);
+        } finally { backdrop.remove(); }
+      }
+    } },
     { name: "Surfaces · Canvas 2D draws DOM images and clears the presented bitmap", timeoutMs: 6500, async run(signal) {
       const canvas = document.createElement("canvas");
       canvas.width = 24;

@@ -9,6 +9,7 @@ examples/mui-dashboard/src/shared-theme/
 .gpuijs/
 /docs/dist/
 /npm/*/gpuijs
+/npm/*/gpuijs.exe
 /npm/*/LICENSE
 /js/LICENSE
 /js/dist/

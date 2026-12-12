@@ -39,7 +39,7 @@ Import the entry point first in `src/main.*`. ES modules evaluate in import orde
 | `navigator.language` | `"en-US"` unless something set it |
 | `navigator.clipboard` | `writeText(text)` and `readText()` settle with promises over the system clipboard (`readText()` is `""` when nothing readable is there); `write(items)`/`read()` take and return `ClipboardItem`s. The plain-text form reaches the system clipboard; an HTML form is remembered by the app and comes back from `read()` only while the system text is still the one this app wrote, so other apps see plain text only |
 | `Image` | An `<img>` element: loads its `src`, fires `load` or `error`, and reports `naturalWidth`/`naturalHeight` |
-| `Notification` | Desktop notifications. See [API reference: Notification](api.html#notification) for the differences from browsers (permission is always granted; Linux only so far) |
+| `Notification` | Desktop notifications. See [API reference: Notification](api.html#notification) for the differences from browsers (permission is always granted; Linux and Windows) |
 | `WebGLRenderingContext`, `WebGL2RenderingContext` | And the `WebGL*` object classes, for `instanceof` checks. See [Elements: canvas](elements.html#canvas). |
 
 ### `matchMedia`
@@ -143,5 +143,5 @@ Libraries test values with `instanceof`, so the environment defines these classe
 
 - Bun already provides `fetch`, `URL`, `TextEncoder`, `crypto`, timers, `EventTarget`, `Event`, `AbortController`, `structuredClone`, `WebSocket`, `Worker` and `BroadcastChannel`, so the environment leaves them alone.
 - There's no `XMLHttpRequest` (axios falls back to `fetch` through its adapter). `IntersectionObserver` exists with the window or an element as its root: entries are clipped by every ancestor between the target and the root whose overflow clips on that axis (a scroll container root bounds the intersection at its margin-expanded box, not its padding box), `rootMargin` accepts px and % values, and callbacks fire when `isIntersecting` changes or the ratio crosses a threshold — including on scroll-only movement. An ancestor that clips but has never been laid out can't clip until its box is known, and fixed positioning is treated like any other box.
-- `Notification` exists, backed by the desktop on Linux (see [API reference: Notification](api.html#notification)). Its permission is always `"granted"` — there is no prompt to show — and on platforms without a notification service wired up (macOS today) showing one fires the instance's `error` event. `navigator.clipboard` exists too (see above).
+- `Notification` exists, backed by the desktop on Linux and Windows (see [API reference: Notification](api.html#notification)). Its permission is always `"granted"` — there is no prompt to show — and on platforms without a notification service wired up (macOS today) showing one fires the instance's `error` event. `navigator.clipboard` exists too (see above).
 - Bun's `alert()`, `confirm()` and `prompt()` read from the terminal, not the window. Use [`dialog.showMessageBox`](dialogs.html#showmessagebox) instead.
