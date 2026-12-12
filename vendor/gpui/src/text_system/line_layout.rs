@@ -49,15 +49,50 @@ pub struct ShapedGlyph {
     /// The index of this glyph in the original text.
     pub index: usize,
 
+    /// The glyph's horizontal advance, when the platform text system exposes it.
+    pub advance: Option<Pixels>,
+
+    /// Whether this glyph belongs to a right-to-left bidi run.
+    pub is_rtl: bool,
+
     /// Whether this glyph is an emoji
     pub is_emoji: bool,
 }
 
 impl LineLayout {
+    fn has_rtl(&self) -> bool {
+        self.runs
+            .iter()
+            .any(|run| run.glyphs.iter().any(|glyph| glyph.is_rtl))
+    }
+
+    fn logical_glyphs(&self) -> Vec<&ShapedGlyph> {
+        let mut glyphs = self
+            .runs
+            .iter()
+            .flat_map(|run| run.glyphs.iter())
+            .collect::<Vec<_>>();
+        glyphs.sort_by_key(|glyph| glyph.index);
+        glyphs
+    }
+
     /// The index for the character at the given x coordinate
     pub fn index_for_x(&self, x: Pixels) -> Option<usize> {
         if x >= self.width {
             None
+        } else if self.has_rtl() {
+            let mut glyphs = self
+                .runs
+                .iter()
+                .flat_map(|run| run.glyphs.iter())
+                .collect::<Vec<_>>();
+            glyphs.sort_by(|a, b| f32::from(b.position.x).total_cmp(&f32::from(a.position.x)));
+            for glyph in glyphs {
+                if glyph.position.x <= x {
+                    return Some(glyph.index);
+                }
+            }
+            Some(0)
         } else {
             for run in self.runs.iter().rev() {
                 for glyph in run.glyphs.iter().rev() {
@@ -73,6 +108,36 @@ impl LineLayout {
     /// closest_index_for_x returns the character boundary closest to the given x coordinate
     /// (e.g. to handle aligning up/down arrow keys)
     pub fn closest_index_for_x(&self, x: Pixels) -> usize {
+        if self.has_rtl() {
+            let glyphs = self.logical_glyphs();
+            if glyphs.is_empty() {
+                return 0;
+            }
+
+            let mut best_index = 0;
+            let mut best_distance = f32::INFINITY;
+            for (glyph_ix, glyph) in glyphs.iter().enumerate() {
+                let advance = glyph.advance.unwrap_or(px(0.));
+                let left = glyph.position.x;
+                let right = left + advance;
+                let start_x = if glyph.is_rtl { right } else { left };
+                let end_x = if glyph.is_rtl { left } else { right };
+                let end_index = glyphs
+                    .get(glyph_ix + 1)
+                    .map(|next| next.index)
+                    .unwrap_or(self.len);
+
+                for (index, boundary_x) in [(glyph.index, start_x), (end_index, end_x)] {
+                    let distance = (f32::from(boundary_x) - f32::from(x)).abs();
+                    if distance < best_distance {
+                        best_distance = distance;
+                        best_index = index;
+                    }
+                }
+            }
+            return best_index;
+        }
+
         let mut prev_index = 0;
         let mut prev_x = px(0.);
 
@@ -103,14 +168,39 @@ impl LineLayout {
 
     /// The x position of the character at the given index
     pub fn x_for_index(&self, index: usize) -> Pixels {
-        for run in &self.runs {
-            for glyph in &run.glyphs {
-                if glyph.index >= index {
-                    return glyph.position.x;
+        if !self.has_rtl() {
+            for run in &self.runs {
+                for glyph in &run.glyphs {
+                    if glyph.index >= index {
+                        return glyph.position.x;
+                    }
                 }
             }
+            return self.width;
         }
-        self.width
+
+        let glyphs = self.logical_glyphs();
+        for glyph in &glyphs {
+            if glyph.index >= index {
+                return if glyph.is_rtl {
+                    glyph.position.x + glyph.advance.unwrap_or(px(0.))
+                } else {
+                    glyph.position.x
+                };
+            }
+        }
+
+        if let Some(glyph) = glyphs.last() {
+            if glyph.is_rtl {
+                glyph.position.x
+            } else if let Some(advance) = glyph.advance {
+                glyph.position.x + advance
+            } else {
+                self.width
+            }
+        } else {
+            self.width
+        }
     }
 
     /// The corresponding Font at the given index

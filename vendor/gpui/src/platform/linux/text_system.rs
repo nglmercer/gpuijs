@@ -451,6 +451,8 @@ impl CosmicTextSystemState {
                 id: GlyphId(glyph.glyph_id as u32),
                 position: point(glyph.x.into(), glyph.y.into()),
                 index: glyph.start,
+                advance: None,
+                is_rtl: false,
                 is_emoji,
             };
 

@@ -135,7 +135,10 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   for it, and forward them to JS, and an `ExternalPaths::new` constructor
 #   (interactive.rs) so tests can simulate platform file drops; offscreen frame capture/readback
 #   for bench screenshots (platform.rs, window.rs, platform/blade/blade_renderer.rs,
-#   platform/linux/{x11,wayland}/window.rs, platform/windows/{window,directx_renderer}.rs).
+#   platform/linux/{x11,wayland}/window.rs, platform/windows/{window,directx_renderer}.rs);
+#   DirectWrite RTL glyph positions from the run baseline origin, with glyph advances and
+#   direction carried on shaped glyphs so caret geometry and hit-testing follow visual order
+#   (platform/windows/direct_write.rs, text_system/{line,line_layout}.rs).
 # - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
