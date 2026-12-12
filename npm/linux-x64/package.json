@@ -1,0 +1,21 @@
+{
+  "name": "@gpuijs/linux-x64",
+  "version": "0.1.0",
+  "description": "The gpuijs native host for Linux (x64)",
+  "license": "MIT",
+  "homepage": "https://gpuijs.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gpuijs/gpuijs.git",
+    "directory": "npm/linux-x64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "x64"
+  ],
+  "files": [
+    "gpuijs"
+  ]
+}
