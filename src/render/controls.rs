@@ -426,6 +426,17 @@ impl Root {
                 let _ = this.update(cx, |root, cx| {
                     if root.tree.disabled_state(id) == Some(false) {
                         root.open_select = (root.open_select != Some(id)).then_some(id);
+                        // A browser focuses the select it opens: `document.activeElement` is it and
+                        // `:focus` styles apply. It has no native input handle, so it takes the
+                        // script-focus slot, which a press elsewhere already blurs.
+                        if root.js_focused != Some(id) {
+                            if let Some(prev) = root.js_focused.take() {
+                                root.set_state(prev, |s| s.focused = false, cx);
+                            }
+                            root.js_focused = Some(id);
+                            root.set_state(id, |s| s.focused = true, cx);
+                            root.bridge.event(id, "focus", json!({}));
+                        }
                         cx.notify();
                     }
                 });
