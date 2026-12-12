@@ -71,8 +71,10 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   taffy.rs); no mid-word line breaks and side-measured intrinsic text sizes
 #   (text_system/, elements/text.rs); hover kept while pressed (elements/div.rs); CSS group
 #   opacity and transforms, painting a translucent or transformed element with children offscreen
-#   and compositing it once, nested up to three deep, on macOS (scene.rs, window.rs, elements/div.rs,
-#   platform/mac/metal_renderer.rs, shaders.metal); scroll containers reach content their
+#   and compositing it once, nested up to three deep, on macOS and Windows (scene.rs, window.rs,
+#   elements/div.rs, platform/mac/metal_renderer.rs, shaders.metal,
+#   platform/windows/directx_renderer.rs, shaders.hlsl); Windows frame completion fences and
+#   swap-chain capture (platform/windows/{directx_renderer,window}.rs); scroll containers reach content their
 #   children overflow visibly, such as a table's columns, and measure content from the
 #   content-box origin so host overlay canvases at the padding corner don't inflate the
 #   scrollable size by the padding, sharing those Taffy-resolved padding/border widths

@@ -731,7 +731,10 @@ export const HostNode = {
     if (this.tag !== "option") return undefined;
     const select = ownerSelect(this);
     if (!select || select.multiple) {
-      return Boolean(this._selected ?? this.props?.selected ?? this.props?.defaultSelected ?? this.getAttribute("selected"));
+      if (this._selected != null) return this._selected;
+      if (this.props?.selected != null) return this.props.selected !== false;
+      if (this.props?.defaultSelected != null) return this.props.defaultSelected !== false;
+      return this.hasAttribute("selected");
     }
     return select.value === this.value;
   },

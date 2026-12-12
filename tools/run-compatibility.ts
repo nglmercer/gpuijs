@@ -2,7 +2,7 @@
 import { fileURLToPath } from "node:url";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { progressPrefix, reportPrefix, type Report } from "../tests/fixtures/compatibility/diagnostics.ts";
 
 let match = "";
@@ -19,16 +19,20 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
-const host = process.env.GPUIJS_HOST ?? fileURLToPath(new URL("../target/debug/gpuijs", import.meta.url));
+const host = process.env.GPUIJS_HOST ?? fileURLToPath(new URL(`../target/debug/gpuijs${process.platform === "win32" ? ".exe" : ""}`, import.meta.url));
 const entry = fileURLToPath(new URL("../tests/fixtures/compatibility/main.ts", import.meta.url));
 const profile = mkdtempSync(join(tmpdir(), "gpuijs-compat-"));
+const benchSocket = process.platform === "win32" ? `\\\\.\\pipe\\gpuijs-compat-${process.pid}` : join(profile, "bench.sock");
+const surfacePath = process.env.GPUIJS_COMPAT_SURFACE ?? join(profile, "compatibility-surface.png");
 const cleanProfile = () => rmSync(profile, { recursive: true, force: true });
 process.once("exit", cleanProfile);
 const child = Bun.spawn([host, entry], {
   env: {
     ...process.env, GPUIJS_COMPAT_REPORT: "1", GPUIJS_COMPAT_MATCH: match, GPUIJS_COMPAT_RUNTIME: runtime,
     GPUIJS_DATA_DIR: profile, GPUIJS_INDEXEDDB: join(profile, "indexeddb.sqlite"),
-    GPUIJS_BENCH_SOCKET: join(profile, "bench.sock"),
+    GPUIJS_BENCH_SOCKET: benchSocket,
+    GPUIJS_COMPAT_SURFACE: surfacePath,
+    GPUIJS_COMPAT_CAPTURE_DIR: dirname(surfacePath),
     GPUIJS_BENCH_ISOLATE_POINTER: "1",
     GPUIJS_BENCH_STARTUP: "queue-title",
   },

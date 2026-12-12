@@ -223,6 +223,12 @@ impl IpcListener {
                     None => create_pipe_server(path)?,
                 };
                 stream.wait_connected()?;
+                // Windows named pipes have no listen backlog. Create the next instance as
+                // soon as this one connects; otherwise a driver that reconnects immediately
+                // after closing its client can race the accept loop and see ENOENT.
+                if let Ok(next) = create_pipe_server(path) {
+                    *pending.lock().unwrap() = Some(next);
+                }
                 Ok(stream)
             }
         }

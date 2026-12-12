@@ -1,13 +1,14 @@
 use std::{
     mem::ManuallyDrop,
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, mpsc},
+    thread,
 };
 
 use ::util::ResultExt;
 use anyhow::{Context, Result};
 use windows::{
     Win32::{
-        Foundation::HWND,
+        Foundation::{CloseHandle, HANDLE, HWND, WAIT_OBJECT_0},
         Graphics::{
             Direct3D::*,
             Direct3D11::*,
@@ -15,6 +16,7 @@ use windows::{
             DirectWrite::*,
             Dxgi::{Common::*, *},
         },
+        System::Threading::{CreateEventW, WaitForSingleObject},
     },
     core::Interface,
 };
@@ -30,6 +32,8 @@ pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSI
 const RENDER_TARGET_FORMAT: DXGI_FORMAT = DXGI_FORMAT_B8G8R8A8_UNORM;
 // This configuration is used for MSAA rendering on paths only, and it's guaranteed to be supported by DirectX 11.
 const PATH_MULTISAMPLE_COUNT: u32 = 4;
+// gpuijs patch: how deep composited groups may nest before inner ones draw without effects.
+const MAX_GROUP_DEPTH: usize = 3;
 
 pub(crate) struct FontInfo {
     pub gamma_ratios: [f32; 4],
@@ -44,7 +48,64 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    completion: Option<DirectXCompletion>,
     font_info: &'static FontInfo,
+}
+
+struct DirectXCompletion {
+    context: ID3D11DeviceContext4,
+    fence: ID3D11Fence,
+    value: u64,
+    events: mpsc::Sender<(usize, crate::profile::FrameCompletion)>,
+}
+
+impl DirectXCompletion {
+    fn new(device: &ID3D11Device, context: &ID3D11DeviceContext) -> Option<Self> {
+        let device = device.cast::<ID3D11Device5>().log_err()?;
+        let context = context.cast::<ID3D11DeviceContext4>().log_err()?;
+        let mut fence = None;
+        unsafe {
+            device
+                .CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence)
+                .log_err()?;
+        }
+        let fence = fence?;
+        let (events, receive) = mpsc::channel::<(usize, crate::profile::FrameCompletion)>();
+        thread::spawn(move || {
+            while let Ok((raw, completion)) = receive.recv() {
+                let event = HANDLE(raw as _);
+                if unsafe { WaitForSingleObject(event, 2000) } == WAIT_OBJECT_0 {
+                    completion.finish();
+                } else {
+                    completion.unavailable();
+                }
+                unsafe { CloseHandle(event) }.log_err();
+            }
+        });
+        Some(Self {
+            context,
+            fence,
+            value: 0,
+            events,
+        })
+    }
+
+    fn submit(&mut self, completion: crate::profile::FrameCompletion) {
+        self.value += 1;
+        let value = self.value;
+        let Ok(event) = (unsafe { CreateEventW(None, true, false, None) }) else {
+            completion.unavailable();
+            return;
+        };
+        let submitted = unsafe { self.context.Signal(&self.fence, value) }
+            .and_then(|_| unsafe { self.fence.SetEventOnCompletion(value, event) })
+            .is_ok();
+        if submitted && self.events.send((event.0 as usize, completion.clone())).is_ok() {
+            return;
+        }
+        unsafe { CloseHandle(event) }.log_err();
+        completion.unavailable();
+    }
 }
 
 /// Direct3D objects
@@ -62,6 +123,8 @@ struct DirectXResources {
     swap_chain: IDXGISwapChain1,
     render_target: ManuallyDrop<ID3D11Texture2D>,
     render_target_view: [Option<ID3D11RenderTargetView>; 1],
+    // gpuijs patch: offscreen targets composited when a scene group ends.
+    group_textures: Vec<GroupTexture>,
 
     // Path intermediate textures (with MSAA)
     path_intermediate_texture: ID3D11Texture2D,
@@ -83,11 +146,18 @@ struct DirectXRenderPipelines {
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    group_sprites: PipelineState<GroupSprite>,
 }
 
 struct DirectXGlobalElements {
     global_params_buffer: [Option<ID3D11Buffer>; 1],
     sampler: [Option<ID3D11SamplerState>; 1],
+}
+
+struct GroupTexture {
+    texture: ID3D11Texture2D,
+    render_target_view: [Option<ID3D11RenderTargetView>; 1],
+    shader_resource_view: [Option<ID3D11ShaderResourceView>; 1],
 }
 
 struct DirectComposition {
@@ -155,6 +225,7 @@ impl DirectXRenderer {
             Some(composition)
         };
 
+        let completion = DirectXCompletion::new(&devices.device, &devices.device_context);
         Ok(DirectXRenderer {
             hwnd,
             atlas,
@@ -163,6 +234,7 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            completion,
             font_info: Self::get_font_info(),
         })
     }
@@ -283,14 +355,128 @@ impl DirectXRenderer {
         Ok(())
     }
 
+    fn set_render_target(&self, target: &[Option<ID3D11RenderTargetView>; 1]) {
+        unsafe {
+            self.devices
+                .device_context
+                .OMSetRenderTargets(Some(target), None);
+        }
+    }
+
+    fn clear_render_target(&self, target: &[Option<ID3D11RenderTargetView>; 1]) {
+        if let Some(target) = target[0].as_ref() {
+            unsafe {
+                self.devices
+                    .device_context
+                    .ClearRenderTargetView(target, &[0.0; 4]);
+            }
+        }
+    }
+
+    // gpuijs patch: composite one offscreen group into its enclosing target.
+    // Transforms, group opacity, color-matrix filters and the active content mask are
+    // implemented in the group shader. Blur, drop-shadow filters, clip-path, mask-image
+    // and mix-blend-mode still fall back to ordinary compositing on Windows.
+    fn composite_group(
+        &mut self,
+        effect: GroupEffect,
+        source_depth: usize,
+        target: &[Option<ID3D11RenderTargetView>; 1],
+    ) -> Result<()> {
+        let Some(source) = self
+            .resources
+            .group_textures
+            .get(source_depth - 1)
+            .map(|texture| texture.shader_resource_view.clone())
+        else {
+            return Ok(());
+        };
+        let (filter, _) = effect
+            .filter
+            .unwrap_or((crate::Filter::IDENTITY, Bounds::default()));
+        let [r, g, b, a] = filter.matrix;
+        let sprite = GroupSprite {
+            transformation: effect.transform,
+            opacity: effect.opacity,
+            pad0: 0.0,
+            rows: [
+                [r[0], r[1], r[2], r[3]],
+                [g[0], g[1], g[2], g[3]],
+                [b[0], b[1], b[2], b[3]],
+                [a[0], a[1], a[2], a[3]],
+            ],
+            offset: [r[4], g[4], b[4], a[4]],
+            mask_origin_size: [
+                effect.content_mask.bounds.origin.x.0,
+                effect.content_mask.bounds.origin.y.0,
+                effect.content_mask.bounds.size.width.0,
+                effect.content_mask.bounds.size.height.0,
+            ],
+            mask_radii: [
+                effect.content_mask.corner_radii.top_left.0,
+                effect.content_mask.corner_radii.top_right.0,
+                effect.content_mask.corner_radii.bottom_right.0,
+                effect.content_mask.corner_radii.bottom_left.0,
+            ],
+        };
+        self.pipelines.group_sprites.update_buffer(
+            &self.devices.device,
+            &self.devices.device_context,
+            &[sprite],
+        )?;
+        self.set_render_target(target);
+        self.pipelines.group_sprites.draw_with_texture(
+            &self.devices.device_context,
+            &source,
+            &self.resources.viewport,
+            &self.globals.global_params_buffer,
+            &self.globals.sampler,
+            1,
+        )
+    }
+
     fn draw_scene(&mut self, scene: &Scene) -> Result<()> {
         self.pre_draw()?;
+        let main_target = self.resources.render_target_view.clone();
+        let mut current_target = main_target.clone();
+        let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
         for batch in scene.batches() {
+            // gpuijs patch: batches are split at group boundaries. Before drawing one,
+            // close any groups that ended and clear any levels that start here.
+            let mut next: Vec<(usize, GroupEffect)> = scene.groups_at(batch.order()).collect();
+            next.truncate(MAX_GROUP_DEPTH);
+            if next.iter().map(|group| group.0).ne(groups.iter().map(|group| group.0)) {
+                let common = groups
+                    .iter()
+                    .zip(&next)
+                    .take_while(|(a, b)| a.0 == b.0)
+                    .count();
+                while groups.len() > common {
+                    let (_, effect) = groups.pop().unwrap_or_else(|| unreachable!());
+                    let depth = groups.len();
+                    let target = match depth.checked_sub(1) {
+                        Some(d) => self.resources.group_textures[d].render_target_view.clone(),
+                        None => main_target.clone(),
+                    };
+                    self.composite_group(effect, depth + 1, &target)?;
+                }
+                for depth in groups.len()..next.len() {
+                    let target = self.resources.group_textures[depth].render_target_view.clone();
+                    self.clear_render_target(&target);
+                }
+                groups = next;
+                current_target = match groups.len().checked_sub(1) {
+                    Some(d) => self.resources.group_textures[d].render_target_view.clone(),
+                    None => main_target.clone(),
+                };
+                self.set_render_target(&current_target);
+            }
             match batch {
                 PrimitiveBatch::Shadows(shadows) => self.draw_shadows(shadows),
                 PrimitiveBatch::Quads(quads) => self.draw_quads(quads),
                 PrimitiveBatch::Paths(paths) => {
                     self.draw_paths_to_intermediate(paths)?;
+                    self.set_render_target(&current_target);
                     self.draw_paths_from_intermediate(paths)
                 }
                 PrimitiveBatch::Underlines(underlines) => self.draw_underlines(underlines),
@@ -312,12 +498,37 @@ impl DirectXRenderer {
                     scene.polychrome_sprites.len(),
                     scene.surfaces.len(),))?;
         }
+        while let Some((_, effect)) = groups.pop() {
+            let depth = groups.len();
+            let target = match depth.checked_sub(1) {
+                Some(d) => self.resources.group_textures[d].render_target_view.clone(),
+                None => main_target.clone(),
+            };
+            self.composite_group(effect, depth + 1, &target)?;
+        }
+        self.set_render_target(&main_target);
         Ok(())
     }
 
     pub(crate) fn draw(&mut self, scene: &Scene) -> Result<()> {
         self.draw_scene(scene)?;
         self.present()
+    }
+
+    // gpuijs patch: report when the submitted Direct3D work reaches the GPU fence.
+    pub(crate) fn draw_with_completion(
+        &mut self,
+        scene: &Scene,
+        completion: crate::profile::FrameCompletion,
+    ) -> Result<()> {
+        self.draw_scene(scene)?;
+        self.present()?;
+        if let Some(tracker) = &mut self.completion {
+            tracker.submit(completion);
+        } else {
+            completion.unavailable();
+        }
+        Ok(())
     }
 
     /// gpuijs patch: renders without presenting and reads the swap-chain
@@ -762,12 +973,14 @@ impl DirectXResources {
             path_intermediate_msaa_view,
             viewport,
         ) = create_resources(devices, &swap_chain, width, height)?;
+        let group_textures = create_group_textures(&devices.device, width, height)?;
         set_rasterizer_state(&devices.device, &devices.device_context)?;
 
         Ok(ManuallyDrop::new(Self {
             swap_chain,
             render_target,
             render_target_view,
+            group_textures,
             path_intermediate_texture,
             path_intermediate_msaa_texture,
             path_intermediate_msaa_view,
@@ -796,6 +1009,7 @@ impl DirectXResources {
         ) = create_resources(devices, &self.swap_chain, width, height)?;
         self.render_target = render_target;
         self.render_target_view = render_target_view;
+        self.group_textures = create_group_textures(&devices.device, width, height)?;
         self.path_intermediate_texture = path_intermediate_texture;
         self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
         self.path_intermediate_msaa_view = path_intermediate_msaa_view;
@@ -856,6 +1070,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let group_sprites = PipelineState::new(
+            device,
+            "group_sprite_pipeline",
+            ShaderModule::GroupSprite,
+            1,
+            create_blend_state(device)?,
+        )?;
 
         Ok(Self {
             shadow_pipeline,
@@ -865,6 +1086,7 @@ impl DirectXRenderPipelines {
             underline_pipeline,
             mono_sprites,
             poly_sprites,
+            group_sprites,
         })
     }
 }
@@ -1076,6 +1298,19 @@ struct PathSprite {
     bounds: Bounds<ScaledPixels>,
 }
 
+// gpuijs patch: one composited scene group, matching `GroupSprite` in shaders.hlsl.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct GroupSprite {
+    transformation: TransformationMatrix,
+    opacity: f32,
+    pad0: f32,
+    rows: [[f32; 4]; 4],
+    offset: [f32; 4],
+    mask_origin_size: [f32; 4],
+    mask_radii: [f32; 4],
+}
+
 impl Drop for DirectXRenderer {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
@@ -1205,6 +1440,51 @@ fn create_render_target_and_its_view(
         ManuallyDrop::new(render_target),
         [Some(render_target_view.unwrap())],
     ))
+}
+
+// gpuijs patch: same-size offscreen targets, one per composited group nesting level.
+fn create_group_textures(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<Vec<GroupTexture>> {
+    (0..MAX_GROUP_DEPTH)
+        .map(|_| {
+            let texture = unsafe {
+                let mut output = None;
+                let desc = D3D11_TEXTURE2D_DESC {
+                    Width: width,
+                    Height: height,
+                    MipLevels: 1,
+                    ArraySize: 1,
+                    Format: RENDER_TARGET_FORMAT,
+                    SampleDesc: DXGI_SAMPLE_DESC {
+                        Count: 1,
+                        Quality: 0,
+                    },
+                    Usage: D3D11_USAGE_DEFAULT,
+                    BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    CPUAccessFlags: 0,
+                    MiscFlags: 0,
+                };
+                device.CreateTexture2D(&desc, None, Some(&mut output))?;
+                output.unwrap()
+            };
+            let mut render_target_view = None;
+            unsafe {
+                device.CreateRenderTargetView(&texture, None, Some(&mut render_target_view))?
+            };
+            let mut shader_resource_view = None;
+            unsafe {
+                device.CreateShaderResourceView(&texture, None, Some(&mut shader_resource_view))?
+            };
+            Ok(GroupTexture {
+                texture,
+                render_target_view: [Some(render_target_view.unwrap())],
+                shader_resource_view: [Some(shader_resource_view.unwrap())],
+            })
+        })
+        .collect()
 }
 
 #[inline]
@@ -1491,6 +1771,7 @@ pub(crate) mod shader_resources {
         PathSprite,
         MonochromeSprite,
         PolychromeSprite,
+        GroupSprite,
         EmojiRasterization,
     }
 
@@ -1560,6 +1841,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::GroupSprite => match target {
+                    ShaderTarget::Vertex => GROUP_SPRITE_VERTEX_BYTES,
+                    ShaderTarget::Fragment => GROUP_SPRITE_FRAGMENT_BYTES,
                 },
                 ShaderModule::EmojiRasterization => match target {
                     ShaderTarget::Vertex => EMOJI_RASTERIZATION_VERTEX_BYTES,
@@ -1643,6 +1928,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::PathSprite => "path_sprite",
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::GroupSprite => "group_sprite",
                 ShaderModule::EmojiRasterization => "emoji_rasterization",
             }
         }

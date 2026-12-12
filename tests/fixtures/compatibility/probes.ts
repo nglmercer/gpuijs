@@ -42,6 +42,10 @@ async function expectPixelNear(bench: Bench, path: string, x: number, y: number,
   }
 }
 
+function captureDir(socket: string) {
+  return process.env.GPUIJS_COMPAT_CAPTURE_DIR ?? dirname(socket);
+}
+
 export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: Fixtures): Probe[] {
   const socket = process.env.GPUIJS_BENCH_SOCKET;
   return [
@@ -372,7 +376,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         };
         const first = locate(7);
         const second = locate(8);
-        equal(first.x > second.x, true);
+        if (!(first.x > second.x)) throw new Error(`Expected RTL caret x at offset 7 to exceed offset 8, received ${first.x} then ${second.x}`);
         for (const [offset, rect] of [[7, first], [8, second]] as const) {
           const caret = document.caretPositionFromPoint(rect.x, rect.y + rect.height / 2);
           equal([caret?.offsetNode === text, caret?.offset], [true, offset]);
@@ -836,7 +840,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
     } },
     ...(socket ? [{ name: "Layout · A transformed SVG shape matches native paint and pointer input", async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
-      const png = join(dirname(socket), "compat-transformed-svg.png");
+      const png = join(captureDir(socket), "compat-transformed-svg.png");
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
       svg.setAttribute("viewBox", "0 0 80 60");
       svg.style.cssText = "position:fixed;left:290px;top:70px;width:80px;height:60px;transform:scale(2);transform-origin:0 0;z-index:30";
@@ -850,6 +854,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         equal([box.x, box.y, box.width, box.height].map(Math.round), [314, 84, 40, 20]);
         const x = Math.round(box.x + box.width / 2);
         const y = Math.round(box.y + box.height / 2);
+        await untilFrame(signal);
         await expectPixel(bench, png, x, y, [35, 84, 184, 255]);
         const input = await bench.cmd({ cmd: "input", acknowledge: true, input: { kind: "click", x, y } }, 500);
         if (input.injected !== true) throw new Error(String(input.error ?? "Native pointer click was not injected"));
@@ -1504,7 +1509,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
     } },
     { name: "Layout · Newly measured fixed panels receive the first native hover", async run(signal) {
       const bench = socket ? await Bench.connect(socket) : undefined;
-      const png = socket === undefined ? undefined : join(dirname(socket), "compat-fixed-hover.png");
+      const png = socket === undefined ? undefined : join(captureDir(socket), "compat-fixed-hover.png");
       const sheet = document.createElement("style");
       sheet.textContent = "#compat-fixed-hover { background: #2354b8; } #compat-fixed-hover:hover { background: #118a5d; }";
       const panel = document.createElement("div");
@@ -1542,7 +1547,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
     } },
     ...(socket ? [{ name: "Layout · Native hover follows layout under a stationary pointer", timeoutMs: 3000, async run() {
       const bench = await Bench.connect(socket);
-      const png = join(dirname(socket), "compat-stationary-hover.png");
+      const png = join(captureDir(socket), "compat-stationary-hover.png");
       const sheet = document.createElement("style");
       sheet.textContent = "#compat-stationary-hover { background: #2354b8 } #compat-stationary-hover:hover { background: #118a5d }";
       const panel = document.createElement("div");
@@ -1591,7 +1596,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       }
     } }, { name: "Rendering · A native image paints its hover style", async run() {
       const bench = await Bench.connect(socket);
-      const png = join(dirname(socket), "compat-image-hover.png");
+      const png = join(captureDir(socket), "compat-image-hover.png");
       const sheet = document.createElement("style");
       sheet.textContent = "#compat-image-hover { background: #2354b8 } #compat-image-hover:hover { background: #118a5d }";
       const image = document.createElement("img");
@@ -1639,7 +1644,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
     } }] : []),
     ...(socket ? [{ name: "DOM · Native keyboard and pointer focus agree with focus-visible styles", timeoutMs: 3000, async run(signal: AbortSignal) {
       const bench = await Bench.connect(socket);
-      const png = join(dirname(socket), "compat-focus.png");
+      const png = join(captureDir(socket), "compat-focus.png");
       const sheet = document.createElement("style");
       sheet.textContent = "#compat-focus-button { background: #2354b8; } #compat-focus-button:focus-visible { background: #118a5d; }";
       const panel = document.createElement("div");
@@ -2251,7 +2256,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
         return input;
       });
       document.body.append(checkbox);
-      const path = join(dirname(socket), "compat-indeterminate.png");
+      const path = join(captureDir(socket), "compat-indeterminate.png");
       const frames = async () => {
         await untilFrame(signal);
         await untilFrame(signal);
@@ -2283,7 +2288,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       }
     } }, { name: "Forms · Native color input opens its picker and commits from the square", timeoutMs: 8000, async run(signal: AbortSignal) {
       using bench = await Bench.connect(socket);
-      const path = join(dirname(socket), "compat-picker.png");
+      const path = join(captureDir(socket), "compat-picker.png");
       const input = document.createElement("input");
       input.setAttribute("type", "color");
       input.value = "#ff0000";
@@ -2322,7 +2327,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
       }
     } }, { name: "Forms · showPicker opens the color picker without a native press", timeoutMs: 8000, async run(signal: AbortSignal) {
       using bench = await Bench.connect(socket);
-      const path = join(dirname(socket), "compat-showpicker.png");
+      const path = join(captureDir(socket), "compat-showpicker.png");
       const input = document.createElement("input");
       input.setAttribute("type", "color");
       input.value = "#00ff00";
@@ -2861,7 +2866,7 @@ export function probes({ idTarget, form, filter, hitTarget, scroller, dialog }: 
     } },
     ...(socket ? [{ name: "Forms · A disabled fieldset restyles both legends when their order changes", timeoutMs: 3000, async run() {
       const bench = await Bench.connect(socket);
-      const png = join(dirname(socket), "compat-disabled-legend.png");
+      const png = join(captureDir(socket), "compat-disabled-legend.png");
       const sheet = document.createElement("style");
       sheet.textContent = `.compat-disabled-legend button:enabled { background: #118a5d; }
         .compat-disabled-legend button:disabled { background: #2354b8; }`;

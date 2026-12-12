@@ -1187,3 +1187,73 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
     color.a *= sprite.opacity * saturate(0.5 - distance);
     return color;
 }
+
+/*
+**
+**              Group compositing (gpuijs patch)
+**
+*/
+
+struct GroupSprite {
+    TransformationMatrix transformation;
+    float opacity;
+    float pad0;
+    float4 rows[4];
+    float4 offset;
+    float4 mask_origin_size;
+    float4 mask_radii;
+};
+
+StructuredBuffer<GroupSprite> group_sprites: register(t1);
+
+struct GroupSpriteVertexOutput {
+    float4 position: SV_Position;
+    float2 texture_coords: TEXCOORD0;
+};
+
+struct GroupSpriteFragmentInput {
+    float4 position: SV_Position;
+    float2 texture_coords: TEXCOORD0;
+};
+
+GroupSpriteVertexOutput group_sprite_vertex(uint vertex_id: SV_VertexID) {
+    GroupSprite sprite = group_sprites[0];
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    Bounds viewport;
+    viewport.origin = float2(0.0, 0.0);
+    viewport.size = global_viewport_size;
+
+    GroupSpriteVertexOutput output;
+    output.position = to_device_position_transformed(unit_vertex, viewport, sprite.transformation);
+    output.texture_coords = unit_vertex;
+    return output;
+}
+
+float4 group_sprite_fragment(GroupSpriteFragmentInput input): SV_Target {
+    GroupSprite sprite = group_sprites[0];
+    Bounds mask;
+    mask.origin = sprite.mask_origin_size.xy;
+    mask.size = sprite.mask_origin_size.zw;
+    Corners mask_radii;
+    mask_radii.top_left = sprite.mask_radii.x;
+    mask_radii.top_right = sprite.mask_radii.y;
+    mask_radii.bottom_right = sprite.mask_radii.z;
+    mask_radii.bottom_left = sprite.mask_radii.w;
+    if (quad_sdf(input.position.xy, mask, mask_radii) > 0.0) {
+        discard;
+    }
+
+    float4 pixel = t_sprite.Sample(s_sprite, input.texture_coords);
+    float4 color = float4(0.0, 0.0, 0.0, 0.0);
+    if (pixel.a > 0.0) {
+        color = float4(pixel.rgb / pixel.a, pixel.a);
+    }
+    float4 recolored = float4(
+        dot(sprite.rows[0], color),
+        dot(sprite.rows[1], color),
+        dot(sprite.rows[2], color),
+        dot(sprite.rows[3], color)
+    ) + sprite.offset;
+    float4 clamped = saturate(recolored);
+    return float4(clamped.rgb, clamped.a * sprite.opacity);
+}
