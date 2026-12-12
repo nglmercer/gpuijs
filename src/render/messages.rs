@@ -120,7 +120,7 @@ impl Root {
                 }
                 return;
             }
-            Msg::Bench { req, rect } => {
+            Msg::Bench { req, rect, viewport, device_pixel_ratio } => {
                 let Some(bench) = &mut self.bench else {
                     return;
                 };
@@ -128,7 +128,11 @@ impl Root {
                     // JS has handled an injected input; its commits came before this.
                     bench.input_handled(sample, cx);
                 } else if let Some(reply) = bench.queries.remove(&req) {
-                    reply.send(json!({ "rect": rect }));
+                    reply.send(json!({
+                        "rect": rect,
+                        "viewport": viewport,
+                        "devicePixelRatio": device_pixel_ratio,
+                    }));
                 }
             }
             Msg::Commit { ops } => {

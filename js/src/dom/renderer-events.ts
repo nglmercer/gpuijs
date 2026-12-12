@@ -313,7 +313,13 @@ export function createRendererEvents({
             active: activeText,
           }
         : null;
-      return send({ t: "bench", req: msg.req, rect });
+      return send({
+        t: "bench",
+        req: msg.req,
+        rect,
+        viewport: { width: globalThis.innerWidth ?? 0, height: globalThis.innerHeight ?? 0 },
+        devicePixelRatio: globalThis.devicePixelRatio ?? 1,
+      });
     }
     if (msg.type === "benchSettle" && msg.req != null) {
       const { req } = msg;

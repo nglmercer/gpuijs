@@ -3,7 +3,8 @@
 //!
 //! - `{"id":1,"cmd":"query","selector":".menu-item","index":2}` →
 //!   `{"id":1,"rect":{"x":..,"y":..,"width":..,"height":..,"value":..}}` (`null` when nothing
-//!   matches; `value` is a field's text);
+//!   matches; `value` is a field's text). Replies also carry the JS viewport and
+//!   `devicePixelRatio`, for comparison with the native window metrics below;
 //! - `{"id":2,"cmd":"input","input":{"kind":"move","x":10,"y":20}}` → `{"id":2,"ms":4.2}`: from
 //!   injecting the input until the GPU finished the first frame drawn after JS handled it.
 //!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
@@ -20,9 +21,12 @@
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
 //!   is held. `commits` counts applied commits. `commitToPresentMs` measures the first
 //!   tracked submission drawn after the latest commit, or null until presented.
-//!   Read once before input to start tracking. No layout or draw is requested.
+//!   Read once before input to start tracking. No layout or draw is requested. Includes the
+//!   native `window` metrics: `scaleFactor`, logical viewport size, rounded device size and
+//!   window bounds. Input/screenshot diagnostics carry the same `window` object.
 //! - `{"id":5,"cmd":"startup"}` reads native startup milestones. Set `GPUIJS_BENCH_STARTUP`
 //!   to an empty value to time the first frame, or to an element ID to also time its first frame.
+//!   Includes the same native `window` metrics.
 //!
 //! Inputs enter where the platform's do (`Window::simulate_platform_input`); typing also inserts the text
 //! into the focused field as macOS's text input does.

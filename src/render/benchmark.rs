@@ -11,6 +11,33 @@ use crate::tree::{BODY, HTML, Tree};
 
 use super::Root;
 
+fn window_metrics(window: &Window) -> Value {
+    let scale_factor = window.scale_factor();
+    let logical = window.viewport_size();
+    let logical_width = f32::from(logical.width);
+    let logical_height = f32::from(logical.height);
+    let window_bounds = window.window_bounds();
+    let bounds = window_bounds.get_bounds();
+    let kind = match window_bounds {
+        gpui::WindowBounds::Windowed(_) => "windowed",
+        gpui::WindowBounds::Maximized(_) => "maximized",
+        gpui::WindowBounds::Fullscreen(_) => "fullscreen",
+    };
+    json!({
+        "scaleFactor": scale_factor,
+        "logicalSize": [logical_width, logical_height],
+        "deviceSize": [
+            (logical_width * scale_factor).round() as i32,
+            (logical_height * scale_factor).round() as i32,
+        ],
+        "windowBounds": {
+            "kind": kind,
+            "origin": [f32::from(bounds.origin.x), f32::from(bounds.origin.y)],
+            "size": [f32::from(bounds.size.width), f32::from(bounds.size.height)],
+        },
+    })
+}
+
 /// A benchmark driver's inputs on their way to the screen (see `bench`).
 pub(super) struct BenchState {
     pub(super) _server: bench::BenchServer,
@@ -175,6 +202,7 @@ impl Root {
         let pointer = window.mouse_position();
         json!({
             "frame": self.frame.get(),
+            "window": window_metrics(window),
             "windowActive": window.is_window_active(),
             "windowHovered": window.is_window_hovered(),
             "pointer": [f32::from(pointer.x), f32::from(pointer.y)],
@@ -213,10 +241,12 @@ impl Root {
                     .bench
                     .as_ref()
                     .and_then(|bench| bench.startup.as_ref());
-                reply.send(match startup {
+                let mut output = match startup {
                     Some(startup) => startup.snapshot(),
                     None => json!({ "error": "set GPUIJS_BENCH_STARTUP before launching GPUiJS" }),
-                });
+                };
+                output["window"] = window_metrics(window);
+                reply.send(output);
             }
             bench::What::RenderState => {
                 let root = root.read(cx);
@@ -234,6 +264,7 @@ impl Root {
                         "commitToPresentMs": present_ms,
                         "presentationHeld": window.presentation_held(),
                         "layoutSettlements": bench.layout_settlements,
+                        "window": window_metrics(window),
                     }));
                 }
             }

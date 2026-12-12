@@ -205,6 +205,7 @@ test("a benchmark driver finds elements and hears when an input has been handled
   const replies = () => sent.filter(isFrame("bench"));
   expect(replies().map((m) => m.req)).toEqual([1, 2]);
   expect(replies()[0].rect).toMatchObject({ x: expect.any(Number), width: expect.any(Number) });
+  expect(replies()[0]).toMatchObject({ viewport: { width: expect.any(Number), height: expect.any(Number) }, devicePixelRatio: expect.any(Number) });
   expect(replies()[1].rect).toBeNull();
   // Answered after the event's work, on a later task.
   await tick();

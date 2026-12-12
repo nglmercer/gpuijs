@@ -88,7 +88,7 @@ export type AppFrame = { window?: number } & (
   | { t: "settled" | "frame" | "layoutsettled" }
   | { t: "wheel"; seq: number; prevented?: boolean }
   | { t: "clipboard"; id: NodeId; seq: number; prevented?: boolean; text?: string | null }
-  | { t: "bench"; req: number; rect?: JsonValue }
+  | { t: "bench"; req: number; rect?: JsonValue; viewport?: JsonValue; devicePixelRatio?: number }
   | { t: "window"; options?: WindowOptions }
   | { t: "media"; id: NodeId; op: "play" | "pause" | "seek" | "volume" | "rate"; value?: number }
   | { t: "selection"; host?: NodeId | null; caret?: readonly [node: NodeId, offset: number] | null;
