@@ -61,13 +61,14 @@ pub(super) fn update(trays: &mut Trays, id: u64, spec: Spec) {
                             std::thread::sleep(std::time::Duration::from_millis(100));
                             waited += 100;
                             loop {
-                                match rx.try_next() {
-                                    Ok(Some(next)) => {
+                                use futures::channel::mpsc::TryRecvError;
+                                match rx.try_recv() {
+                                    Ok(next) => {
                                         cur.tooltip = next.tooltip;
                                         cur.items = next.items;
                                     }
-                                    Ok(None) => return, // channel closed: destroyed while waiting
-                                    Err(_) => break,    // empty for now; keep waiting
+                                    Err(TryRecvError::Closed) => return, // destroyed while waiting
+                                    Err(TryRecvError::Empty) => break,   // empty for now; keep waiting
                                 }
                             }
                         }
