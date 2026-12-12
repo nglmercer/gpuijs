@@ -5,11 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
+use base64::Engine as _;
 use gpui::{
-    Action, AnyWindowHandle, App, Bounds, ClipboardItem, DummyKeyboardMapper, KeyBinding,
-    Keystroke, Menu, MenuItem, NewPathPromptOptions, OsAction, PathPromptOptions, PromptButton,
-    PromptLevel, SystemMenuType, TitlebarOptions, Window, WindowBounds, WindowOptions, point, px,
-    size,
+    Action, AnyWindowHandle, App, Bounds, ClipboardEntry, ClipboardItem, ClipboardString,
+    DummyKeyboardMapper, Image, ImageFormat, KeyBinding, Keystroke, Menu, MenuItem,
+    NewPathPromptOptions, OsAction, PathPromptOptions, PromptButton, PromptLevel, SystemMenuType,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, point, px, size,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -176,6 +177,10 @@ pub enum Call {
         op: String,
         #[serde(default)]
         text: Option<String>,
+        #[serde(default, rename = "imageType")]
+        image_type: Option<String>,
+        #[serde(default)]
+        image: Option<String>,
     },
 }
 
@@ -358,7 +363,9 @@ pub fn handle(call: Call, window: Option<AnyWindowHandle>, bridge: &Bridge, cx: 
             "close" => crate::notify::close(nid),
             _ => eprintln!("[gpuijs] unknown notification call: {op}"),
         },
-        Call::Clipboard { req, op, text } => clipboard(req, &op, text, bridge, cx),
+        Call::Clipboard { req, op, text, image_type, image } => {
+            clipboard(req, &op, text, image_type, image, bridge, cx)
+        }
         Call::Protocol {
             req,
             op,
@@ -445,14 +452,74 @@ fn clipboard_write_result(written: bool) -> Value {
     }
 }
 
+/// Builds the clipboard item for a browser-style write. An image representation is
+/// base64 on the socket; its MIME type selects the GPUI image format. When text is
+/// present too both representations ride in the same item, which Windows publishes
+/// as simultaneous clipboard formats.
+fn clipboard_write_item(
+    text: Option<String>,
+    image_type: Option<String>,
+    image: Option<String>,
+) -> Result<ClipboardItem, String> {
+    let Some(image) = image else {
+        return Ok(ClipboardItem::new_string(text.unwrap_or_default()));
+    };
+    let image_type = image_type.as_deref().unwrap_or("image/png");
+    let format = ImageFormat::from_mime_type(image_type)
+        .ok_or_else(|| format!("unsupported clipboard image type: {image_type}"))?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image)
+        .map_err(|error| format!("invalid clipboard image data: {error}"))?;
+    if bytes.is_empty() {
+        return Err("empty clipboard image data".into());
+    }
+    let mut item = ClipboardItem::new_image(&Image::from_bytes(format, bytes));
+    if let Some(text) = text {
+        item = item.with_entry(ClipboardEntry::String(ClipboardString::new(text)));
+    }
+    Ok(item)
+}
+
+fn clipboard_read_result(item: Option<ClipboardItem>) -> Value {
+    let mut result = json!({ "text": null });
+    let Some(item) = item else {
+        return result;
+    };
+    if let Some(text) = item.text() {
+        result["text"] = json!(text);
+    }
+    let mut images = item.entries().iter().filter_map(|entry| match entry {
+        ClipboardEntry::Image(image) => Some(image),
+        ClipboardEntry::String(_) => None,
+    });
+    let image = images
+        .clone()
+        .find(|image| image.format == ImageFormat::Png)
+        .or_else(|| images.next());
+    if let Some(image) = image {
+        result["imageType"] = json!(image.format.mime_type());
+        result["image"] = json!(base64::engine::general_purpose::STANDARD.encode(image.bytes()));
+    }
+    result
+}
+
 /// `navigator.clipboard`: the same gpui clipboard the editing path uses (`src/input/`).
 /// A read with no text on the clipboard answers `null`, which JS reads as `""`.
-fn clipboard(req: u64, op: &str, text: Option<String>, bridge: &Bridge, cx: &mut App) {
+fn clipboard(
+    req: u64,
+    op: &str,
+    text: Option<String>,
+    image_type: Option<String>,
+    image: Option<String>,
+    bridge: &Bridge,
+    cx: &mut App,
+) {
     let result = match op {
-        "write" => clipboard_write_result(
-            cx.write_to_clipboard(ClipboardItem::new_string(text.unwrap_or_default())),
-        ),
-        "read" => json!({ "text": cx.read_from_clipboard().and_then(|item| item.text()) }),
+        "write" => match clipboard_write_item(text, image_type, image) {
+            Ok(item) => clipboard_write_result(cx.write_to_clipboard(item)),
+            Err(error) => json!({ "error": error }),
+        },
+        "read" => clipboard_read_result(cx.read_from_clipboard()),
         other => json!({ "error": format!("unknown clipboard op: {other}") }),
     };
     let mut result = result;
@@ -1055,25 +1122,26 @@ fn dialog(
 #[cfg(test)]
 mod tests {
     use super::{
-        Call, ERROR_BOX_NOT_SHOWN_ERROR, NON_UTF8_PATH_ERROR, PromptButton, clipboard_write_result,
-        dialog_button_labels, dialog_cancel_index, dialog_file_types, dialog_initial_directory,
+        Call, ERROR_BOX_NOT_SHOWN_ERROR, NON_UTF8_PATH_ERROR, PromptButton, clipboard_read_result,
+        clipboard_write_item, clipboard_write_result, dialog_button_labels, dialog_cancel_index,
+        dialog_file_types, dialog_initial_directory,
         dialog_open_result, dialog_prompt_buttons, dialog_prompt_level, dialog_save_result,
         dialog_save_target, error_box_command, error_box_fallback_reply,
         error_box_not_shown_stderr, keystroke,
     };
-    use gpui::PromptLevel;
+    use gpui::{ClipboardEntry, ImageFormat, PromptLevel};
     use serde_json::json;
     use std::path::Path;
 
     #[test]
     fn clipboard_calls_parse_as_written() {
-        let Call::Clipboard { req, op, text } =
+        let Call::Clipboard { req, op, text, .. } =
             serde_json::from_str(r#"{"t":"clipboard","req":7,"op":"write","text":"hi"}"#).unwrap()
         else {
             panic!("not a clipboard call");
         };
         assert_eq!((req, op.as_str(), text.as_deref()), (7, "write", Some("hi")));
-        let Call::Clipboard { req, op, text } =
+        let Call::Clipboard { req, op, text, .. } =
             serde_json::from_str(r#"{"t":"clipboard","req":8,"op":"read"}"#).unwrap()
         else {
             panic!("not a clipboard call");
@@ -1120,6 +1188,31 @@ mod tests {
             json!({ "error": "writing to the clipboard failed" }),
             "a dropped write (e.g. Wayland with no focus/serial) must not report success"
         );
+    }
+
+    #[test]
+    fn clipboard_images_are_multi_representation_items() {
+        let item = clipboard_write_item(
+            Some("caption".to_string()),
+            Some("image/png".to_string()),
+            Some("cG5nIGJ5dGVz".to_string()),
+        )
+        .unwrap();
+        assert_eq!(item.entries().len(), 2);
+        assert!(item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(_))));
+        assert!(item.entries().iter().any(|entry| matches!(
+            entry,
+            ClipboardEntry::Image(image) if image.format == ImageFormat::Png && image.bytes() == b"png bytes"
+        )));
+
+        let result = clipboard_read_result(Some(item));
+        assert_eq!(result["text"], json!("caption"));
+        assert_eq!(result["imageType"], json!("image/png"));
+        assert_eq!(result["image"], json!("cG5nIGJ5dGVz"));
+
+        assert!(clipboard_write_item(None, Some("application/json".into()), Some("aGk".into())).is_err());
+        assert!(clipboard_write_item(None, Some("image/png".into()), Some("not base64".into())).is_err());
+        assert!(clipboard_write_item(None, Some("image/png".into()), Some("".into())).is_err());
     }
 
     #[test]

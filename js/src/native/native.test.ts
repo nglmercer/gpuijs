@@ -268,10 +268,33 @@ test("clipboard writes and reads text through the host; items keep an HTML form 
   await expect(failed).rejects.toMatchObject({ name: "NotAllowedError", message: "denied" });
 });
 
+test("clipboard image representations write and read through the host", async () => {
+  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
+  const writing = clipboard.write([imageOnly]);
+  await tick();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", imageType: "image/png", image: "cG5n", window: 0 });
+  expect((sent.at(-1) as { text?: string }).text).toBeUndefined();
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
+  await writing;
+
+  const reading = clipboard.read();
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)), text: null, imageType: "image/png", image: "cG5n" });
+  const [back] = await reading;
+  expect(back.types).toEqual(["image/png"]);
+  expect(await (await back.getType("image/png")).text()).toBe("png");
+
+  const mixed = new ClipboardItem({ "text/plain": "caption", "image/png": new Blob(["png"], { type: "image/png" }) });
+  const mixedWrite = clipboard.write([mixed]);
+  await tick();
+  expect(sent.at(-1)).toMatchObject({ t: "clipboard", op: "write", text: "caption", imageType: "image/png", image: "cG5n", window: 0 });
+  hostEvent({ t: "event", type: "clipboard", req: requestId(sent.at(-1)) });
+  await mixedWrite;
+});
+
 test("clipboard.write with only unsupported types rejects without touching the clipboard; a refused host write rejects too", async () => {
   const writesBefore = sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length;
-  const imageOnly = new ClipboardItem({ "image/png": new Blob(["png"], { type: "image/png" }) });
-  await expect(clipboard.write([imageOnly])).rejects.toMatchObject({ name: "NotAllowedError" });
+  const unsupported = new ClipboardItem({ "application/pdf": new Blob(["pdf"], { type: "application/pdf" }) });
+  await expect(clipboard.write([unsupported])).rejects.toMatchObject({ name: "NotAllowedError" });
   expect(sent.filter((m) => m.t === "clipboard" && "op" in m && m.op === "write").length).toBe(writesBefore);
 
   // The host answering `error` (e.g. a dropped Wayland write) makes the write reject.

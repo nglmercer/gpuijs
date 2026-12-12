@@ -1061,13 +1061,15 @@ function notificationEvent({ nid, name, ...extra }: Record<string, unknown>) {
 
 // --- clipboard (`navigator.clipboard`)
 
-// Plain text rides the host's clipboard (src/native.rs, the same gpui clipboard the text
-// fields use). An item's HTML form is remembered here — as editing.ts remembers a copy's
-// HTML — and rides along while the system text is still the one this app wrote; other
-// apps see plain text only, since that clipboard carries no HTML format.
+// Plain text and image representations ride the host's clipboard (src/native.rs, the
+// same gpui clipboard the text fields use). An item's HTML form is remembered here —
+// as editing.ts remembers a copy's HTML — and rides along while the system text is
+// still the one this app wrote; other apps see plain text only, since that clipboard
+// carries no HTML format.
 let richCopy: { plain: string; html: string } | null = null;
 const clipboardError = (message: string, name = "NotAllowedError") => Object.assign(new Error(message), { name });
 const asText = async (value: unknown) => (typeof value === "string" ? value : value instanceof Blob ? await value.text() : String(value));
+const asBytes = async (value: unknown) => value instanceof Blob ? Buffer.from(await value.arrayBuffer()) : Buffer.from(String(value));
 
 interface ClipboardRepresentation {
   readonly types?: readonly string[];
@@ -1092,9 +1094,14 @@ export class ClipboardItem implements ClipboardRepresentation {
   }
 }
 
-async function clipboardWrite(text: string) {
-  const { error } = await request({ t: "clipboard", op: "write", text, window: 0 });
+async function clipboardWrite(text: string | undefined, image?: { type: string; base64: string }) {
+  const { error } = await request({ t: "clipboard", op: "write", text, imageType: image?.type, image: image?.base64, window: 0 });
   if (error) throw clipboardError(error);
+}
+async function clipboardRead() {
+  const reply = await request({ t: "clipboard", op: "read", window: 0 });
+  if (reply.error) throw clipboardError(reply.error);
+  return reply;
 }
 
 export const clipboard = {
@@ -1103,29 +1110,33 @@ export const clipboard = {
     richCopy = null;
   },
   async readText() {
-    const { text, error } = await request({ t: "clipboard", op: "read", window: 0 });
-    if (error) throw clipboardError(error);
+    const { text } = await clipboardRead();
     return text ?? "";
   },
   async write(items: readonly ClipboardRepresentation[]) {
     const [item] = items ?? [];
     if (!item || typeof item.getType !== "function") throw new TypeError("clipboard.write needs a ClipboardItem");
     const types = (item.types ?? []).map((type) => String(type).toLowerCase());
-    // An item with neither supported text form must not erase the clipboard with
+    const imageType = types.find((type) => type.startsWith("image/"));
+    // An item with no supported representation must not erase the clipboard with
     // an empty write: reject before touching it, as a browser does.
-    if (!types.includes("text/plain") && !types.includes("text/html")) {
-      throw clipboardError("clipboard.write: item has no text/plain or text/html representation");
+    if (!types.includes("text/plain") && !types.includes("text/html") && !imageType) {
+      throw clipboardError("clipboard.write: item has no text or image representation");
     }
     const html = types.includes("text/html") ? await asText(await item.getType("text/html")) : null;
     // shortcut: an HTML-only item writes its tags stripped as the plain form.
-    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : (html ?? "").replace(/<[^>]*>/g, "");
-    await clipboardWrite(plain);
-    richCopy = html == null ? null : { plain, html };
+    const plain = types.includes("text/plain") ? await asText(await item.getType("text/plain")) : html != null ? html.replace(/<[^>]*>/g, "") : undefined;
+    const image = imageType ? { type: imageType, base64: (await asBytes(await item.getType(imageType))).toString("base64") } : undefined;
+    await clipboardWrite(plain, image);
+    richCopy = html != null && plain != null ? { plain, html } : null;
   },
   async read() {
-    const text = await clipboard.readText();
-    const data: Record<string, string> = { "text/plain": text };
-    if (richCopy?.plain === text) data["text/html"] = richCopy.html;
+    const { text, imageType, image } = await clipboardRead();
+    const data: Record<string, string | Blob> = {};
+    if (text != null) data["text/plain"] = text;
+    if (imageType && image) data[imageType] = new Blob([Buffer.from(image, "base64")], { type: imageType });
+    if (richCopy && richCopy.plain === text) data["text/html"] = richCopy.html;
+    if (!Object.keys(data).length) data["text/plain"] = "";
     return [new ClipboardItem(data)];
   },
 };
@@ -1138,6 +1149,8 @@ type WithoutReq<T> = T extends unknown ? Omit<T, "req"> : never;
 interface ShellReply {
   error?: string;
   text?: string | null;
+  imageType?: string;
+  image?: string;
   ok?: boolean;
   nativeId?: number | string | null;
   canceled?: boolean;

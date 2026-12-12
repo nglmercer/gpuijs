@@ -1639,6 +1639,15 @@ impl ClipboardItem {
         }
     }
 
+    /// Add an entry to this clipboard item.
+    ///
+    /// gpuijs patch: browser clipboard items commonly carry several representations
+    /// (for example text plus an image), and the Windows clipboard can publish them together.
+    pub fn with_entry(mut self, entry: ClipboardEntry) -> Self {
+        self.entries.push(entry);
+        self
+    }
+
     /// Concatenates together all the ClipboardString entries in the item.
     /// Returns None if there were no ClipboardString entries.
     pub fn text(&self) -> Option<String> {

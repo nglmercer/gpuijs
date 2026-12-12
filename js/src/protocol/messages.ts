@@ -73,7 +73,7 @@ export type NativeCall =
       icon?: string; tag?: string; silent?: boolean; appName?: string }
   | { t: "protocol"; op: string; req: number; scheme?: string; path?: string | null;
       args?: readonly string[]; appName?: string }
-  | { t: "clipboard"; op: string; req: number; text?: string | null };
+  | { t: "clipboard"; op: string; req: number; text?: string | null; imageType?: string; image?: string };
 
 export type AppFrame = { window?: number } & (
   | { t: "commit"; ops: readonly CommitOp[] }

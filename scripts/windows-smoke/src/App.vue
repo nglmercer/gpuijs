@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Menu, Notification, Tray, app, clipboard, dialog } from "@gpuijs/core/vue"
+import { ClipboardItem, Menu, Notification, Tray, app, clipboard, dialog } from "@gpuijs/core/vue"
 import type { Window as GpuWindow } from "@gpuijs/core/vue"
 import { ref } from "vue"
 
@@ -8,6 +8,7 @@ const input = ref("")
 const clicks = ref(0)
 const choice = ref("one")
 const scrolled = ref(0)
+const dropped = ref("")
 const result = ref("No selection")
 function report(value) {
   result.value = result.value === "No selection" ? value : result.value + " | " + value
@@ -38,6 +39,24 @@ async function copyRoundtrip() {
   const text = input.value || "Windows smoke clipboard"
   await clipboard.writeText(text)
   report("Clipboard: " + await clipboard.readText())
+}
+const PNG_1PX = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+async function imageRoundtrip() {
+  const png = new Blob([Buffer.from(PNG_1PX, "base64")], { type: "image/png" })
+  await clipboard.write([new ClipboardItem({ "text/plain": "gpuijs image caption", "image/png": png })])
+  const [item] = await clipboard.read()
+  const blob = await item.getType("image/png")
+  const bytes = new Uint8Array(await blob.arrayBuffer())
+  report(`Image clipboard: ${item.types.join("+")} ${bytes.length}b`)
+}
+async function dropFiles(event) {
+  event.preventDefault()
+  const file = event.dataTransfer?.files?.[0]
+  if (!file) {
+    dropped.value = event.dataTransfer?.getData("text/plain") || "drop without file"
+    return
+  }
+  dropped.value = `${file.name}:${await file.text()}`
 }
 async function registerProtocol() {
   report(await app.setAsDefaultProtocolClient("gpuijs-smoke")
@@ -88,6 +107,7 @@ const popup = Menu.buildFromTemplate([{ label: "Reset", click: () => { clicks.va
 <template>
   <main>
     <input v-model="input" placeholder="Type here" autofocus>
+    <div class="dropzone" @dragover.prevent @drop="dropFiles">Drop files here<br>{{ dropped }}</div>
     <p>Echo: {{ input }}</p>
     <button :class="{ active: clicks % 2 }" @click="clicks++" @contextmenu.prevent="popup.popup()">
       Clicks: {{ clicks }}
@@ -106,6 +126,7 @@ const popup = Menu.buildFromTemplate([{ label: "Reset", click: () => { clicks.va
     <div class="scrollbox" @scroll="scrolled = $event.target.scrollTop">
       <div v-for="n in 20" :key="n" class="row">Scroll row {{ n }}</div>
     </div>
+    <button class="small-button" @click="imageRoundtrip">Image clipboard roundtrip</button>
     <p>Scroll: {{ scrolled }}</p>
     <p>{{ result }}</p>
   </main>
@@ -116,7 +137,9 @@ main { padding: 20px; background: white; color: #172635; height: 100vh; overflow
 button, input, select { display: block; width: 300px; height: 46px; padding: 8px; margin: 6px; border: 1px solid #345; box-sizing: border-box; }
 button { background: #2563eb; color: white; }
 button.active { background: #16803c; }
+.small-button { height: 30px; padding: 3px 8px; }
 p { margin: 6px; min-height: 22px; }
+.dropzone { position: fixed; right: 12px; top: 32px; width: 160px; height: 96px; border: 2px dashed #2563eb; padding: 8px; box-sizing: border-box; overflow: hidden; background: #eff6ff; }
 .scrollbox { width: 300px; height: 78px; margin: 6px; overflow-y: auto; border: 1px solid #345; }
 .row { height: 28px; padding: 4px 8px; box-sizing: border-box; }
 </style>

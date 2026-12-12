@@ -10,7 +10,9 @@
 //!   `drawStartMs` and `presentStartMs` give the CPU milestones for that same frame. `ms` is null
 //!   with a `reason` if the window did not present or GPU completion could not be measured.
 //!   Set `"acknowledge":true` to receive `{"id":2,"injected":true}` immediately after injection.
-//!   An input of `{"kind":"leave"}` simulates the pointer leaving the window.
+//!   An input of `{"kind":"leave"}` simulates the pointer leaving the window. An input of
+//!   `{"kind":"filedrop","x":10,"y":20,"paths":["C:/tmp/a.txt"]}` simulates an OS file
+//!   drag entering, moving over and dropping at that point.
 //!   With `"diagnostics":true`, this acknowledgement also includes native hit, hover and focus state
 //!   before and after dispatch, sampled without another layout.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
@@ -44,7 +46,7 @@ use std::time::Instant;
 
 use futures::channel::mpsc::{UnboundedReceiver, unbounded};
 use gpui::{
-    App, EntityInputHandler, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
+    App, EntityInputHandler, ExternalPaths, FileDropEvent, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseButton,
     MouseDownEvent, MouseExitEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, Window,
     point, px,
@@ -140,6 +142,12 @@ pub enum Input {
         y: f32,
         dx: f32,
         dy: f32,
+    },
+    /// An OS file drag entering, moving over and dropping at `(x, y)`.
+    FileDrop {
+        x: f32,
+        y: f32,
+        paths: Vec<PathBuf>,
     },
     /// One key typed: its key-down, its text into the focused field when printable, then
     /// its key-up — a physical tap, as a person presses and releases.
@@ -435,6 +443,25 @@ pub fn inject(
                     modifiers,
                     click_count: 1,
                 }),
+                cx,
+            );
+        }
+        Input::FileDrop { x, y, ref paths } => {
+            let position = point(px(x), px(y));
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Entered {
+                    position,
+                    paths: ExternalPaths::new(paths.iter().cloned()),
+                }),
+                cx,
+            );
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Pending { position }),
+                cx,
+            );
+            start = Instant::now();
+            window.simulate_platform_input(
+                PlatformInput::FileDrop(FileDropEvent::Submit { position }),
                 cx,
             );
         }

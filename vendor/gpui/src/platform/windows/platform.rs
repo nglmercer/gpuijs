@@ -406,7 +406,9 @@ impl Platform for WindowsPlatform {
                 .map(|hwnd| hwnd.as_raw())
         });
         if let Some(window) = hwnd.and_then(|hwnd| self.window_from_hwnd(hwnd)) {
-            WindowsWindow(window).activate();
+            // gpuijs patch: activate the inner window directly. Constructing a
+            // temporary WindowsWindow here would destroy the HWND when it dropped.
+            window.activate();
         }
     }
 
