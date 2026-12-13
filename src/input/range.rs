@@ -356,11 +356,10 @@ impl Render for RangeInput {
             .children(self.native_appearance.get().then_some(track))
             .child(knob)
             .child(gpui::canvas(move |b, _, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full());
-        if disabled || self.inert.get() {
-            // Disabled (or inert): painted only, no focus, keys or pointer of its own.
+        if disabled {
             return div().size_full().child(drawn);
         }
-        div()
+        let control = div()
             .size_full()
             .key_context(RANGE_CONTEXT)
             .track_focus(&self.focus)
@@ -369,7 +368,12 @@ impl Render for RangeInput {
             .on_action(cx.listener(Self::page_back))
             .on_action(cx.listener(Self::page_forward))
             .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::end));
+        if self.inert.get() {
+            // CSS pointer-events does not disable keyboard focus or actions.
+            return control.child(drawn);
+        }
+        control
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
