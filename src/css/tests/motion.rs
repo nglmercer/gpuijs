@@ -14,7 +14,7 @@ fn hover_scale_becomes_a_state_style() {
     let c = inner(".t:hover { scale: 1.05 }", "t");
     assert_eq!(c.base.scale, None);
     assert_eq!(
-        c.hover.expect("hover style").scale,
+        c.hover.expect("hover style").style.scale,
         Some(gpui::point(1.05, 1.05))
     );
 }
@@ -27,7 +27,7 @@ fn tailwind_hover_scale_in_a_fixed_translated_box() {
         @media (hover: hover) { .h:hover { --tw-scale-x: 105%; --tw-scale-y: 105%; scale: var(--tw-scale-x) var(--tw-scale-y) } }";
     let c = inner(css, "f h");
     assert_eq!(
-        c.hover.expect("hover style").scale,
+        c.hover.expect("hover style").style.scale,
         Some(gpui::point(1.05, 1.05))
     );
 }

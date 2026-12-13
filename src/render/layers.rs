@@ -150,19 +150,21 @@ impl Root {
                         s.margin = Default::default();
                     };
                     strip_position(&mut c.base);
+                    if let Some(s) = c.active.as_deref_mut() {
+                        strip_position(s);
+                    }
                     for state in [
                         &mut c.hover,
-                        &mut c.active,
                         &mut c.focus,
                         &mut c.hover_focus,
                         &mut c.focus_visible,
                     ] {
                         if let Some(s) = state.as_deref_mut() {
-                            strip_position(s);
+                            strip_position(&mut s.style);
                         }
                     }
                     if let Some((_, s)) = &mut c.group {
-                        strip_position(s);
+                        strip_position(&mut s.style);
                     }
                     self.build_box_styled(id, &c)?
                 } else {

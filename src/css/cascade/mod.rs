@@ -65,13 +65,41 @@ pub struct WebkitScrollbar {
     pub track: Option<Hsla>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OverflowCascade {
+    pub axes: [OverflowKeyword; 2],
+    pub inherit: [bool; 2],
+    /// Whether the cascade leaves both overflow axes under author declarations (needed for SVG,
+    /// whose UA default is hidden even though CSS's initial value is visible).
+    pub declared: bool,
+}
+
+impl OverflowCascade {
+    pub fn resolve(self, parent: [OverflowKeyword; 2]) -> [OverflowKeyword; 2] {
+        let [x, y] = std::array::from_fn(|axis| {
+            if self.inherit[axis] { parent[axis] } else { self.axes[axis] }
+        });
+        let compute = |axis, other| match (axis, other) {
+            (_, OverflowKeyword::Visible | OverflowKeyword::Clip) => axis,
+            (OverflowKeyword::Visible, _) => OverflowKeyword::Auto,
+            (OverflowKeyword::Clip, _) => OverflowKeyword::Hidden,
+            _ => axis,
+        };
+        [compute(x, y), compute(y, x)]
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StateStyle {
+    pub style: StyleRefinement,
+    pub overflow: OverflowCascade,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Computed {
     pub disp: Disp,
-    pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
-    /// Whether the cascade leaves both overflow axes under author declarations (needed for SVG,
-    /// whose UA default is hidden even though CSS's initial value is visible).
-    pub overflow_declared: bool,
+    pub overflow: [OverflowKeyword; 2],
+    pub overflow_cascade: OverflowCascade,
     pub smooth_scroll: bool,
     pub zoom: f32,
     pub base: StyleRefinement,
@@ -102,16 +130,16 @@ pub struct Computed {
     pub backdrop: Hsla,
     /// Full styles with the state applied; gpui refines `base` with them while the state holds.
     /// Boxed: most elements have none, and an inline one would make every node several KB.
-    pub hover: Option<Box<StyleRefinement>>,
+    pub hover: Option<Box<StateStyle>>,
     pub active: Option<Box<StyleRefinement>>,
-    pub focus: Option<Box<StyleRefinement>>,
+    pub focus: Option<Box<StateStyle>>,
     /// Hovered while focused; only computed when both states have rules.
-    pub hover_focus: Option<Box<StyleRefinement>>,
+    pub hover_focus: Option<Box<StateStyle>>,
     /// Focused visibly (`:focus-visible` as well as `:focus`); only computed when it has rules.
-    pub focus_visible: Option<Box<StyleRefinement>>,
+    pub focus_visible: Option<Box<StateStyle>>,
     /// The related element (ancestor, or preceding sibling for `+`/`~`) whose hover restyles
     /// this element (`group-hover:`), and the style it gives.
-    pub group: Option<(u64, Box<StyleRefinement>)>,
+    pub group: Option<(u64, Box<StateStyle>)>,
     pub transition: Option<Transition>,
     /// A block-level `width: fit-content` box in block flow; gpui's block layout always stretches,
     /// so the renderer wraps it in a row that lets it shrink to its content.
@@ -216,7 +244,7 @@ impl ParentLayout {
 #[derive(Clone)]
 struct Cascaded {
     overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
-    overflow_declared: bool,
+    overflow_cascade: OverflowCascade,
     fixed: bool,
     sticky: bool,
     field_grows: bool,
@@ -882,7 +910,7 @@ impl Walk<'_> {
             mut style,
             disp,
             overflow,
-            overflow_declared,
+            overflow_cascade,
             mut inherited,
             fit_block,
             float,
@@ -997,17 +1025,24 @@ impl Walk<'_> {
         let with_state = |states: States| {
             with_group(states, group.filter(|_| group_is_ancestor && states & HOVER != 0))
         };
+        let state_style = |c: Cascaded| Box::new(StateStyle {
+            style: c.style,
+            overflow: c.overflow_cascade,
+        });
         let (hover, hover_paints) = match with_state(HOVER) {
-            Some(c) => (Some(Box::new(c.style)), Some((c.fill, c.stroke))),
+            Some(mut c) => {
+                let paints = (c.fill.take(), c.stroke.take());
+                (Some(state_style(c)), Some(paints))
+            }
             None => (None, None),
         };
-        let focus = with_state(FOCUS).map(|c| Box::new(c.style));
+        let focus = with_state(FOCUS).map(state_style);
         let hover_focus = match hover.is_some() && focus.is_some() {
-            true => with_state(HOVER | FOCUS).map(|c| Box::new(c.style)),
+            true => with_state(HOVER | FOCUS).map(state_style),
             false => None,
         };
         let focus_visible = match stateful.iter().any(|e| e.states & FOCUS_VISIBLE != 0) {
-            true => with_state(FOCUS | FOCUS_VISIBLE).map(|c| Box::new(c.style)),
+            true => with_state(FOCUS | FOCUS_VISIBLE).map(state_style),
             false => None,
         };
         let computed = Computed {
@@ -1027,13 +1062,13 @@ impl Walk<'_> {
             backdrop: inherited.backdrop,
             disp,
             overflow,
-            overflow_declared,
+            overflow_cascade,
             hover,
             active: with_state(HOVER | ACTIVE).map(|c| Box::new(c.style)),
             focus,
             hover_focus,
             focus_visible,
-            group: group.and_then(|g| Some((g, Box::new(with_group(0, Some(g))?.style)))),
+            group: group.and_then(|g| Some((g, state_style(with_group(0, Some(g))?)))),
             base: style,
             fit_block,
             float,
@@ -1076,9 +1111,9 @@ impl Walk<'_> {
         // An SVG `opacity` attribute is a style below every CSS rule (presentation attributes are),
         // so a CSS transition animates it: MUI X Charts fades pie slices by attribute.
         if let Some(o) = node.props.attrs.get("opacity").and_then(|v| v.trim().parse().ok()) {
-            let states = [&mut computed.hover, &mut computed.active, &mut computed.focus];
-            let states = states.into_iter().flatten().map(|s| &mut **s);
-            for s in std::iter::once(&mut computed.base).chain(states) {
+            let states = [&mut computed.hover, &mut computed.focus];
+            let states = states.into_iter().flatten().map(|s| &mut s.style);
+            for s in std::iter::once(&mut computed.base).chain(states).chain(computed.active.as_deref_mut()) {
                 s.opacity.get_or_insert(o);
             }
         }

@@ -18,8 +18,8 @@ fn tailwind_group_hover_keys_to_the_group() {
     .unwrap();
     assert_eq!(c.base.opacity, Some(0.0));
     let (group, style) = c.group.expect("group hover style");
-    assert_eq!((group, style.opacity), (2, Some(1.0)));
-    assert_eq!(c.hover.expect("hover style").opacity, Some(1.0));
+    assert_eq!((group, style.style.opacity), (2, Some(1.0)));
+    assert_eq!(c.hover.expect("hover style").style.opacity, Some(1.0));
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn tailwind_shadcn_button() {
     let text = c.base.text.as_ref().unwrap();
     assert_eq!(text.font_size, Some(AbsoluteLength::Pixels(px(14.0))));
     assert_eq!(text.font_weight, Some(gpui::FontWeight(500.0)));
-    let hover = c.hover.expect("hover:bg-primary/90");
+    let hover = c.hover.expect("hover:bg-primary/90").style;
     let faded = Hsla { a: 0.9, ..primary };
     assert!(
         close(fill_color(&hover.background), faded),
@@ -108,7 +108,7 @@ fn tailwind_shadcn_input_media_dark_and_shadow() {
     assert!((shadows[0].color.a - 0.05).abs() < 0.01);
 
     // focus-visible:ring-[3px] ring-ring/50: a 3px spread ring at half opacity, plus the shadow.
-    let focused = visible(wide.focus_visible.as_ref().expect("focus-visible ring"));
+    let focused = visible(&wide.focus_visible.as_ref().expect("focus-visible ring").style);
     let ring = focused
         .iter()
         .find(|s| s.spread_radius == px(3.0))

@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::css::Env;
 use crate::css::Pseudo;
 use crate::css::cascade::restyle_in_place;
-use crate::css::cascade::{Computed, PSEUDO, PSEUDO_TEXT, StyleCache, pseudo_id};
+use crate::css::cascade::{Computed, PSEUDO, PSEUDO_TEXT, StateStyle, StyleCache, pseudo_id};
 use crate::css::props::{Disp, GENERATED, counter_style};
 use crate::transition::Look;
 use crate::tree;
@@ -251,6 +251,10 @@ impl Root {
     /// The node's style for its current hover/focus state, partway through a transition if one runs.
     /// The style the node's state calls for, before any transition or animation.
     pub(super) fn target<'a>(&self, id: u64, c: &'a Computed) -> &'a StyleRefinement {
+        self.target_state(id, c).map_or(&c.base, |state| &state.style)
+    }
+
+    pub(super) fn target_state<'a>(&self, id: u64, c: &'a Computed) -> Option<&'a StateStyle> {
         let state = self.states.get(&id);
         // shortcut: a group's hover switches its descendants without a transition.
         let group = c
@@ -266,7 +270,7 @@ impl Root {
                 || self.inputs.contains_key(&id)
                 || self.is_editing_host(id))
         {
-            return style;
+            return Some(style);
         }
         // `:focus-within` rules are among the `:focus` ones: focus inside the element shows them.
         // shortcut: so do its `:focus` rules (a focusable box with focus inside it is rare).
@@ -281,7 +285,6 @@ impl Root {
             (true, false) => c.hover.as_deref(),
             (false, false) => group.map(|(_, style)| &**style),
         }
-        .unwrap_or(&c.base)
     }
 
     /// Whether something inside `id` has focus.

@@ -10,7 +10,7 @@ use gpui::{
 
 use lightningcss::properties::overflow::OverflowKeyword;
 
-use crate::css::cascade::Computed;
+use crate::css::cascade::{Computed, OverflowCascade};
 use crate::css::props::{Disp, REM};
 use crate::css::warn_once;
 use crate::svg;
@@ -88,6 +88,24 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 }
 
 impl Root {
+    // Interaction states are selected at render time. Resolve explicit inheritance
+    // against the parent's selected state instead of the parent's base cascade.
+    fn svg_overflow(&self, id: u64, cascade: OverflowCascade) -> [OverflowKeyword; 2] {
+        let initial = [OverflowKeyword::Visible; 2];
+        let parent = if cascade.inherit.iter().any(|inherit| *inherit) {
+            self.tree.get(id).parent
+                .and_then(|parent| Some((parent, self.styles.get(&parent)?)))
+                .map_or(initial, |(parent, style)| {
+                    let active = self.target_state(parent, style)
+                        .map_or(style.overflow_cascade, |state| state.overflow);
+                    self.svg_overflow(parent, active)
+                })
+        } else {
+            initial
+        };
+        cascade.resolve(parent)
+    }
+
     /// The expanded viewport for this inner SVG markup, parsed once until the markup, logical
     /// size or device scale changes.
     fn overflow_viewport(
@@ -168,7 +186,9 @@ impl Root {
         // An outer SVG's UA overflow is hidden; expanding every drawing whose geometry exceeds
         // its viewport would invert that. Only an explicit overflow declaration (or presentation
         // attribute) opting back into visible overflow gets the expanded raster viewport.
-        let overflow_declared = c.overflow_declared
+        let overflow_cascade = self.target_state(id, c)
+            .map_or(c.overflow_cascade, |state| state.overflow);
+        let overflow_declared = overflow_cascade.declared
             || self
                 .tree
                 .get(id)
@@ -177,7 +197,7 @@ impl Root {
                 .get("overflow")
                 .is_some_and(|v| v.trim().eq_ignore_ascii_case("visible"));
         let overflow = (overflow_declared
-            && c.overflow.iter().all(|o| *o == OverflowKeyword::Visible))
+            && self.svg_overflow(id, overflow_cascade) == [OverflowKeyword::Visible; 2])
         .then(|| {
             let inner = svg::overflow_inner_markup(&self.tree, id, &paints_of, (w, h), font);
             // Text bounds need system fonts, as rasterization does. While those load, this frame

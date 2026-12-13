@@ -23,7 +23,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         backdrop: c.inherited.backdrop,
         disp: c.disp,
         overflow: c.overflow,
-        overflow_declared: false,
+        overflow_cascade: c.overflow_cascade,
         smooth_scroll: c.inherited.smooth_scroll,
         hover: None,
         active: None,

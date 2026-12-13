@@ -4,7 +4,6 @@ use std::rc::Rc;
 use gpui::AlignItems;
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::properties::{Property, PropertyId};
-use lightningcss::properties::overflow::OverflowKeyword;
 
 use crate::css::props::{Builder, Ctx, Disp, ScrollBehavior};
 use crate::css::{Entry, value_text};
@@ -233,23 +232,12 @@ impl Walk<'_> {
             }
             (url, place)
         });
-        let mut overflow = b.computed_overflow();
-        if overflow_inherit.iter().any(|inherit| *inherit) {
-            for axis in 0..2 {
-                if overflow_inherit[axis] {
-                    overflow[axis] = parent.overflow[axis];
-                }
-            }
-            // Copying only one axis can change how `visible` on the other computes.
-            let [x, y] = overflow;
-            let compute = |axis, other| match (axis, other) {
-                (_, OverflowKeyword::Visible | OverflowKeyword::Clip) => axis,
-                (OverflowKeyword::Visible, _) => OverflowKeyword::Auto,
-                (OverflowKeyword::Clip, _) => OverflowKeyword::Hidden,
-                _ => axis,
-            };
-            overflow = [compute(x, y), compute(y, x)];
-        }
+        let overflow_cascade = super::OverflowCascade {
+            axes: b.overflow_keywords(),
+            inherit: overflow_inherit,
+            declared: overflow_declared,
+        };
+        let overflow = overflow_cascade.resolve(parent.overflow);
         let smooth_scroll = match b.scroll_behavior {
             ScrollBehavior::Auto => false,
             ScrollBehavior::Smooth => true,
@@ -322,7 +310,7 @@ impl Walk<'_> {
         }
         Cascaded {
             overflow,
-            overflow_declared,
+            overflow_cascade,
             fixed,
             sticky,
             field_grows,
