@@ -3994,7 +3994,8 @@ impl Window {
         self.insert_tagged_hitbox(bounds, behavior, None)
     }
 
-    pub(crate) fn insert_tagged_hitbox(
+    /// Inserts a hitbox with an application-defined tag for pointer target lookup.
+    pub fn insert_tagged_hitbox(
         &mut self,
         bounds: Bounds<Pixels>,
         behavior: HitboxBehavior,

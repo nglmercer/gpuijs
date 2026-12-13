@@ -22,7 +22,10 @@
 //! always visible while the content overflows: thin, translucent, and on top of the content's
 //! edge, which is how overlay scrollbars are meant to sit.
 
-use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
+use gpui::{
+    Bounds, Corners, Hsla, Pixels, Point, ScrollHandle, TransformationMatrix, Window, fill, point,
+    px, size,
+};
 
 use crate::css::props::ScrollbarWidth;
 
@@ -82,8 +85,61 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
     Some((offset / max_offset * (track - len), len))
 }
 
-/// One painted piece: its bounds, color, and corner radius in px.
-pub type Bar = (Bounds<Pixels>, Hsla, f32);
+/// A flag on the DOM owner's hitbox tag for a native scrollbar thumb.
+pub const THUMB_HIT: u64 = 1 << 61;
+
+/// One painted piece, with a scroll mapping for draggable thumbs.
+pub struct Bar {
+    pub bounds: Bounds<Pixels>,
+    color: Hsla,
+    radius: f32,
+    pub thumb: Option<Thumb>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Thumb {
+    vertical: bool,
+    scroll_per_pixel: f32,
+}
+
+impl Thumb {
+    fn new(vertical: bool, max: f32, travel: f32) -> Option<Self> {
+        (travel > 0.0).then(|| Self { vertical, scroll_per_pixel: max / travel })
+    }
+
+    pub fn start(self, handle: ScrollHandle, position: Point<Pixels>, window: &Window) -> Drag {
+        let inverse = window.inverse_transform_at(position);
+        let start = inverse.map_or(position, |matrix| matrix.apply(position));
+        let offset = handle.offset();
+        Drag { thumb: self, handle, inverse, start, offset }
+    }
+}
+
+pub struct Drag {
+    thumb: Thumb,
+    handle: ScrollHandle,
+    inverse: Option<TransformationMatrix>,
+    start: Point<Pixels>,
+    offset: Point<Pixels>,
+}
+
+impl Drag {
+    /// Apply the drag and report whether the content moved.
+    pub fn update(&self, position: Point<Pixels>) -> bool {
+        let position = self.inverse.map_or(position, |matrix| matrix.apply(position));
+        let delta = (position - self.start) * self.thumb.scroll_per_pixel;
+        let mut offset = self.handle.offset();
+        let before = offset;
+        let max = self.handle.max_offset();
+        if self.thumb.vertical {
+            offset.y = (self.offset.y - delta.y).clamp(-max.height, px(0.0));
+        } else {
+            offset.x = (self.offset.x - delta.x).clamp(-max.width, px(0.0));
+        }
+        self.handle.set_offset(offset);
+        offset != before
+    }
+}
 
 /// The padding-box size inside a border box of `size`, `border` being its resolved widths
 /// (top, right, bottom, left): the frame the bars are painted in (see the module doc on why
@@ -135,13 +191,10 @@ pub fn bars(
     let corner_v = if vertical && horizontal { th + EDGE_INSET } else { 0.0 };
     let corner_h = if vertical && horizontal { tv + EDGE_INSET } else { 0.0 };
     let mut painted = Vec::new();
-    let bar = |x: f32, y: f32, bw: f32, bh: f32, color: Hsla, radius: f32, painted: &mut Vec<Bar>| {
+    let mut bar = |x: f32, y: f32, bw: f32, bh: f32, color, radius, thumb| {
         if bw > 0.0 && bh > 0.0 {
-            painted.push((
-                Bounds::new(point(px(origin.0 + x), px(origin.1 + y)), size(px(bw), px(bh))),
-                color,
-                radius,
-            ));
+            let bounds = Bounds::new(point(px(origin.0 + x), px(origin.1 + y)), size(px(bw), px(bh)));
+            painted.push(Bar { bounds, color, radius, thumb });
         }
     };
     // Reserving the corner can leave a track with nothing in it (a panel barely taller than
@@ -149,23 +202,25 @@ pub fn bars(
     if vertical && let Some((pos, len)) = thumb(h - corner_v, h, max_offset.1, offset.1) {
         let x = w - EDGE_INSET - tv;
         if let Some(track) = style.track {
-            bar(x, 0.0, tv, h - corner_v, track, 0.0, &mut painted);
+            bar(x, 0.0, tv, h - corner_v, track, 0.0, None);
         }
-        bar(x, pos, tv, len, style.thumb, style.thumb_radius.unwrap_or(tv / 2.0), &mut painted);
+        let thumb = Thumb::new(true, max_offset.1, h - corner_v - len);
+        bar(x, pos, tv, len, style.thumb, style.thumb_radius.unwrap_or(tv / 2.0), thumb);
     }
     if horizontal && let Some((pos, len)) = thumb(w - corner_h, w, max_offset.0, offset.0) {
         let y = h - EDGE_INSET - th;
         if let Some(track) = style.track {
-            bar(0.0, y, w - corner_h, th, track, 0.0, &mut painted);
+            bar(0.0, y, w - corner_h, th, track, 0.0, None);
         }
-        bar(pos, y, len, th, style.thumb, style.thumb_radius.unwrap_or(th / 2.0), &mut painted);
+        let thumb = Thumb::new(false, max_offset.0, w - corner_h - len);
+        bar(pos, y, len, th, style.thumb, style.thumb_radius.unwrap_or(th / 2.0), thumb);
     }
     painted
 }
 
 /// Paints `bars` (see `bars`) as filled, rounded quads.
 pub fn paint(bars: &[Bar], window: &mut Window) {
-    for &(bounds, color, radius) in bars {
+    for &Bar { bounds, color, radius, .. } in bars {
         let quad = fill(bounds, color);
         window.paint_quad(if radius > 0.0 {
             quad.corner_radii(Corners::all(px(radius)))
@@ -216,7 +271,7 @@ mod tests {
 
     fn rects(list: &[Bar]) -> Vec<(f32, f32, f32, f32, f32)> {
         list.iter()
-            .map(|(b, _, r)| {
+            .map(|Bar { bounds: b, radius: r, .. }| {
                 (
                     f32::from(b.origin.x),
                     f32::from(b.origin.y),
