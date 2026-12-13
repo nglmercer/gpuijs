@@ -41,6 +41,7 @@ use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
     cmp,
+    collections::VecDeque,
     fmt::{Debug, Display},
     hash::{Hash, Hasher},
     marker::PhantomData,
@@ -903,6 +904,9 @@ pub struct Window {
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
     default_prevented: bool,
     before_discrete_input: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+    input_busy: Option<Rc<Cell<bool>>>,
+    defer_discrete_input: bool,
+    queued_input: VecDeque<PlatformInput>,
     mouse_position: Point<Pixels>,
     platform_pointer_input: bool,
     pointer_inside: bool,
@@ -1346,6 +1350,9 @@ impl Window {
             focus_lost_listeners: SubscriberSet::new(),
             default_prevented: true,
             before_discrete_input: None,
+            input_busy: None,
+            defer_discrete_input: false,
+            queued_input: VecDeque::new(),
             mouse_position,
             platform_pointer_input: true,
             pointer_inside: hovered.get(),
@@ -4347,10 +4354,62 @@ impl Window {
         self.before_discrete_input = Some(Rc::new(callback));
     }
 
+    /// gpuijs patch: share the application's input-settlement state with platform input dispatch.
+    pub fn set_input_busy(&mut self, busy: Rc<Cell<bool>>) {
+        self.input_busy = Some(busy);
+    }
+
+    /// gpuijs patch: hold the next button or key press instead of dispatching it against stale layout.
+    pub fn defer_discrete_input(&mut self) {
+        self.defer_discrete_input = true;
+    }
+
+    /// gpuijs patch: whether platform input is waiting for the application to settle.
+    pub fn has_deferred_input(&self) -> bool {
+        !self.queued_input.is_empty()
+    }
+
+    /// gpuijs patch: dispatch the oldest queued platform input, if one is waiting.
+    pub fn dispatch_deferred_input(&mut self, cx: &mut App) -> bool {
+        let Some(event) = self.queued_input.pop_front() else {
+            return false;
+        };
+        self.dispatch_event_inner(event, cx, true);
+        true
+    }
+
     /// Dispatch a mouse or keyboard event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        self.dispatch_event_inner(event, cx, false)
+    }
+
+    fn dispatch_event_inner(
+        &mut self,
+        event: PlatformInput,
+        cx: &mut App,
+        from_queue: bool,
+    ) -> DispatchEventResult {
         self.last_input_timestamp.set(Instant::now());
+        let discrete = matches!(event, PlatformInput::MouseDown(_) | PlatformInput::KeyDown(_));
+        let mut prepare = None;
+        let input_busy = self.input_busy.as_ref().is_some_and(|busy| busy.get());
+        if !from_queue && (input_busy || !self.queued_input.is_empty()) {
+            self.queued_input.push_back(event);
+            return DispatchEventResult::default();
+        }
+        if discrete {
+            self.defer_discrete_input = false;
+            prepare = self.before_discrete_input.clone();
+            if let Some(prepare) = &prepare {
+                prepare(self, cx);
+            }
+            if self.defer_discrete_input {
+                self.defer_discrete_input = false;
+                self.queued_input.push_back(event);
+                return DispatchEventResult::default();
+            }
+        }
         let event = match event {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
@@ -4438,11 +4497,6 @@ impl Window {
         };
 
         let press = matches!(event, PlatformInput::MouseDown(_));
-        let discrete = press || matches!(event, PlatformInput::KeyDown(_));
-        let prepare = if discrete { self.before_discrete_input.clone() } else { None };
-        if let Some(prepare) = &prepare {
-            prepare(self, cx);
-        }
 
         // Handlers can change these with stop_propagation or prevent_default.
         cx.propagate_event = true;
@@ -4457,6 +4511,19 @@ impl Window {
             propagate: cx.propagate_event,
             default_prevented: self.default_prevented,
         };
+
+        // A queued key press was reported as handled to the platform, so no later WM_CHAR,
+        // Wayland text, or equivalent input-handler commit will arrive for it. Insert its text
+        // now, in the same position between key-down and key-up that platform text input uses.
+        if from_queue
+            && result.propagate
+            && let PlatformInput::KeyDown(key_down) = &event
+            && let Some(input) = key_down.keystroke.key_char.as_ref().cloned()
+            && let Some(mut input_handler) = self.platform_window.take_input_handler()
+        {
+            input_handler.dispatch_input(&input, self, cx);
+            self.platform_window.set_input_handler(input_handler);
+        }
 
         // Refresh the platform input handler before an IME commit, after deferred pointerdown.
         if press && self.focus != focus && let Some(prepare) = prepare {
