@@ -127,6 +127,10 @@ fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
         .remove(&3)
         .unwrap();
     assert!(c.overflow_declared);
+
+    let c = inner(":root { --svg-overflow: visible } .x { overflow: var(--svg-overflow) }", "x");
+    assert!(c.overflow_declared);
+    assert!(c.overflow.iter().all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Visible));
 }
 
 #[test]

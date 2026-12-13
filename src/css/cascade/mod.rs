@@ -15,7 +15,7 @@ use gpui::{
     AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, TextStyleRefinement, black, white,
 };
 use lightningcss::declaration::DeclarationBlock;
-use lightningcss::properties::Property;
+use lightningcss::properties::{Property, PropertyId};
 use pseudo::generated;
 
 use crate::css::props::{
@@ -870,6 +870,13 @@ impl Walk<'_> {
                 matches!(
                     p,
                     Property::Overflow(_) | Property::OverflowX(_) | Property::OverflowY(_)
+                ) || matches!(
+                    p,
+                    Property::Unparsed(unparsed)
+                        if matches!(
+                            unparsed.property_id,
+                            PropertyId::Overflow | PropertyId::OverflowX | PropertyId::OverflowY
+                        )
                 )
             };
             base.iter().any(|e| {
