@@ -16,9 +16,16 @@ const { GPUIJS_WINDOW_SIZE: _fixedSize, ...env } = process.env;
 
 async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe", "pipe">) => Promise<T>, launcher?: string) {
   const data = join(profile, "data-" + basename(app));
+  const state = join(profile, "state");
   mkdirSync(data);
   const child = Bun.spawn(launcher ? [launcher] : [process.execPath, cli, "dev", app], {
-    env: { ...env, GPUIJS_DATA_DIR: data, GPUIJS_INDEXEDDB: join(data, "indexeddb.sqlite"), GPUIJS_BENCH_SOCKET: benchPath },
+    env: {
+      ...env,
+      GPUIJS_DATA_DIR: data,
+      GPUIJS_INDEXEDDB: join(data, "indexeddb.sqlite"),
+      GPUIJS_BENCH_SOCKET: benchPath,
+      ...(launcher && { XDG_DATA_HOME: data, XDG_CACHE_HOME: join(profile, "cache"), XDG_STATE_HOME: state }),
+    },
     detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
   const output = Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
@@ -36,6 +43,10 @@ async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe
     await child.exited;
   }
   const [out, err] = await output;
+  if (failure && launcher) {
+    const log = Bun.file(join(state, "vue-demo.log"));
+    if (await log.exists()) return { result, out, err: `${err}\n${await log.text()}`, failure };
+  }
   return { result, out, err, failure };
 }
 

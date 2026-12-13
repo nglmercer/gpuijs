@@ -103,7 +103,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libx11-dev libxcb1-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-randr0-dev \
             libegl1 libopengl0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
-            dbus-x11 weston
+            dbus-x11 weston xvfb xauth
       - run: bun install --frozen-lockfile
       - run: bun run typecheck && bun test src --timeout 15000
         working-directory: js
