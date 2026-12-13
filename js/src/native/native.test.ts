@@ -335,6 +335,15 @@ test("requestSingleInstanceLock asks the host and resolves from its answer", asy
   await expect(refused).resolves.toBe(false);
 });
 
+test.skipIf(process.platform !== "linux")("Linux lock setup errors differ from a forwarded launch", async () => {
+  const locking = app.requestSingleInstanceLock("fixture-key");
+  hostEvent({
+    t: "event", type: "single-instance", req: requestId(sent.at(-1)),
+    ok: false, error: "read-only runtime directory",
+  });
+  await expect(locking).rejects.toThrow("read-only runtime directory");
+});
+
 test("second-instance emits Electron's arguments and forwards URL arguments to open-url", () => {
   const instances: unknown[] = [];
   const urls: unknown[] = [];

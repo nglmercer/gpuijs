@@ -760,6 +760,9 @@ export const app = Object.assign(new EventEmitter(), {
       cwd: process.cwd(),
       window: 0,
     });
+    if (process.platform === "linux" && typeof result?.error === "string") {
+      throw new Error(result.error);
+    }
     return result?.ok === true;
   },
   quit: () => sendApp("quit"),

@@ -31,7 +31,8 @@ fn runtime_dir() -> io::Result<PathBuf> {
     }
 
     // Standalone X11 sessions and some WSL configurations lack a private runtime directory.
-    let home = std::env::var_os("HOME")
+    let owned_dir = |name| {
+        std::env::var_os(name)
         .map(PathBuf::from)
         .filter(|path| {
             path.is_absolute()
@@ -39,7 +40,17 @@ fn runtime_dir() -> io::Result<PathBuf> {
                     meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0
                 })
         })
-        .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "no usable home directory"))?;
+    };
+    let fallback = if let Some(state) = owned_dir("XDG_STATE_HOME") {
+        state.join("gpuijs").join("single-instance")
+    } else if let Some(home) = owned_dir("HOME") {
+        home.join(".gpuijs-runtime")
+    } else {
+        return Err(io::Error::new(
+            ErrorKind::PermissionDenied,
+            "set XDG_RUNTIME_DIR to a private writable directory",
+        ));
+    };
     // Homes can be shared across machines. Use one stable machine identity even when
     // launches have different views of procfs.
     let machine_id = fs::read_to_string("/etc/machine-id")?;
@@ -53,9 +64,7 @@ fn runtime_dir() -> io::Result<PathBuf> {
             "invalid /etc/machine-id",
         ));
     }
-    let fallback = home
-        .join(".gpuijs-runtime")
-        .join(key_id(&format!("gpuijs-single-instance:{machine_id}")));
+    let fallback = fallback.join(key_id(&format!("gpuijs-single-instance:{machine_id}")));
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
