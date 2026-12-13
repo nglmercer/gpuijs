@@ -88,8 +88,9 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
     Some((offset / max_offset * (track - len), len))
 }
 
-/// A flag on the DOM owner's hitbox tag for a native scrollbar thumb.
-pub const THUMB_HIT: u64 = 1 << 61;
+/// A flag on the DOM owner's hitbox tag for a native scrollbar thumb. Generated CSS boxes
+/// reserve bits 60-62, so use the top bit.
+pub const THUMB_HIT: u64 = 1 << 63;
 
 /// One painted piece, with a scroll mapping for draggable thumbs.
 pub struct Bar {
@@ -247,6 +248,22 @@ mod tests {
         assert_eq!(thumb(0.0, 200.0, 100.0, 0.0), None);
         assert_eq!(thumb(200.0, 0.0, 100.0, 0.0), None);
         assert_eq!(thumb(200.0, 200.0, -5.0, 0.0), None);
+    }
+
+    #[test]
+    fn thumb_hit_does_not_overlap_generated_css_ids() {
+        use crate::css::{
+            Pseudo,
+            cascade::{PSEUDO_TEXT, pseudo_id},
+        };
+
+        for id in [1, 42, 1 << 40] {
+            for kind in [Pseudo::Before, Pseudo::After] {
+                let pseudo = pseudo_id(id, kind);
+                assert_eq!(pseudo & THUMB_HIT, 0);
+                assert_eq!((pseudo | PSEUDO_TEXT) & THUMB_HIT, 0);
+            }
+        }
     }
 
     #[test]
