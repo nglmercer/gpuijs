@@ -970,6 +970,44 @@ test("double-clicks, wheels, key-ups and scrolls reach React; scrollTo tells the
   expect(opsOf(sent)).toEqual([{ scroll: [id, 0, 0] }]);
 });
 
+test("page keys scroll the focused scroll container, chain at its ends and respect cancellation", async () => {
+  let outer!: HostElement;
+  let inner!: HostElement;
+  let horizontal!: HostElement;
+  let button!: HostElement;
+  let cancel = false;
+  const { r, sent } = setup(h("div", { ref: (n) => (outer = n) },
+    h("div", { ref: (n) => (inner = n) },
+      h("div", { ref: (n) => (horizontal = n) },
+        h("button", {
+          ref: (n) => (button = n),
+          onKeyDown: (event) => { if (cancel) event.preventDefault(); },
+        }, "Focused")))));
+  await tick();
+  for (const [node, height, max, userScrollY] of [
+    [outer, 160, 400, true], [inner, 80, 120, true], [horizontal, 40, 100, false],
+  ] as const) {
+    r.dispatch({ type: "resize", id: hostId(node), rect: { x: 0, y: 0, width: 120, height, scrollMax: [0, max], userScrollY } });
+  }
+  button.focus({ preventScroll: true });
+  sent.length = 0;
+
+  const key = async (key: string) => {
+    r.dispatch({ type: "keydown", id: 0, key });
+    await tick();
+  };
+  await key("PageDown");
+  await key("PageDown");
+  await key("PageDown");
+  cancel = true;
+  await key("PageUp");
+  cancel = false;
+  await key("PageUp");
+  expect(opsOf(sent).filter(isOp("scroll")).map(({ scroll }) => scroll)).toEqual([
+    [hostId(inner), 0, 80], [hostId(inner), 0, 120], [hostId(outer), 0, 160], [hostId(inner), 0, 40],
+  ]);
+});
+
 test("a held key repeats as keydowns until the host's real keyup", async () => {
   const seen: unknown[] = [];
   let box!: HostElement;

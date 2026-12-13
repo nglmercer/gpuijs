@@ -58,6 +58,24 @@ export function scrollNode(node: HostElement, options: ScrollToOptions): [number
   return next;
 }
 
+/** Page keys scroll the innermost vertical scroll container that can move. */
+export function scrollPage(target: HostElement, direction: -1 | 1) {
+  const ancestors: HostElement[] = [];
+  for (let parent = target.parent; parent; parent = parent.parent) ancestors.push(parent);
+  target.ensureLayout(ancestors);
+  for (const node of [target, ...ancestors]) {
+    const rect = layoutRect(node);
+    if (!rect?.userScrollY || !rect.scrollMax) continue;
+    const limit = rect.scrollMax[1];
+    const offset = node.scrollTop;
+    if (direction < 0 ? offset <= 0 : offset >= limit) continue;
+    const { height } = scrollport(rect);
+    if (height <= 0) continue;
+    scrollNode(node, { top: offset + direction * height, behavior: "instant" });
+    return;
+  }
+}
+
 type ScrollOptions = ScrollIntoViewOptions & { container?: "all" | "nearest" };
 
 export function reveal(node: HostElement, options: boolean | ScrollOptions) {
