@@ -96,6 +96,11 @@ async function captureDemo(child: Bun.Subprocess) {
       await waitForValue("midi");
       const modifiers = process.platform === "darwin" ? { platform: true } : { control: true };
       await inject({ kind: "key", text: "a", modifiers });
+      // A modified shortcut must select the draft without inserting its key character;
+      // the next typed character then replaces the whole selection.
+      await type("x");
+      await waitForValue("x");
+      await inject({ kind: "key", text: "a", modifiers });
       await inject({ kind: "key", text: "backspace" });
       await waitForValue("");
       await type("midi");
