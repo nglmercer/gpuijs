@@ -110,7 +110,7 @@ impl Walk<'_> {
         // UA clipping, while `revert` rolls the property back to it. Other CSS-wide keywords are
         // author declarations (`initial` and `unset` are visible for non-inherited overflow), so
         // only a rollback clears these axis flags in cascade order.
-        let mut overflow_axes = [false, false];
+        let mut overflow_axes = [None, None];
         let mut overflow_inherit = [false, false];
         for (_, d) in &decls {
             let axes = match d {
@@ -136,12 +136,12 @@ impl Walk<'_> {
                     .is_some_and(|text| text.trim().eq_ignore_ascii_case("inherit"));
             for axis in 0..2 {
                 if axes[axis] {
-                    overflow_axes[axis] = !rollback;
+                    overflow_axes[axis] = Some(!rollback);
                     overflow_inherit[axis] = inherit;
                 }
             }
         }
-        let overflow_declared = overflow_axes.iter().all(|declared| *declared);
+        let overflow_declared = overflow_axes == [Some(true); 2];
 
         let resolved = resolve(decls.iter().map(|(_, d)| *d), &lookup, parent.backdrop);
 
@@ -236,6 +236,7 @@ impl Walk<'_> {
             axes: b.overflow_keywords(),
             inherit: overflow_inherit,
             declared: overflow_declared,
+            reverted: overflow_axes.contains(&Some(false)),
         };
         let overflow = overflow_cascade.resolve(parent.overflow);
         let smooth_scroll = match b.scroll_behavior {

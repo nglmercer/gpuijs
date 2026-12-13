@@ -72,6 +72,8 @@ pub struct OverflowCascade {
     /// Whether the cascade leaves both overflow axes under author declarations (needed for SVG,
     /// whose UA default is hidden even though CSS's initial value is visible).
     pub declared: bool,
+    /// A rollback on either axis also rolls back SVG presentation attributes.
+    pub reverted: bool,
 }
 
 impl OverflowCascade {

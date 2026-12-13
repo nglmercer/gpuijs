@@ -104,6 +104,13 @@ fn injected_style_follows_the_app_sheet() {
 }
 
 #[test]
+fn hover_overflow_rollback_is_distinct_from_a_missing_declaration() {
+    let c = inner(".x:hover { overflow-x: revert }", "x");
+    assert!(!c.overflow_cascade.reverted);
+    assert!(c.hover.expect("hover style").overflow.reverted);
+}
+
+#[test]
 fn inline_style_vs_important() {
     let c = styles(
         ".x { padding-top: 1px; padding-left: 9px !important }",

@@ -189,13 +189,9 @@ impl Root {
         let overflow_cascade = self.target_state(id, c)
             .map_or(c.overflow_cascade, |state| state.overflow);
         let overflow_declared = overflow_cascade.declared
-            || self
-                .tree
-                .get(id)
-                .props
-                .attrs
-                .get("overflow")
-                .is_some_and(|v| v.trim().eq_ignore_ascii_case("visible"));
+            || (!overflow_cascade.reverted
+                && self.tree.get(id).props.attrs.get("overflow")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("visible")));
         let overflow = (overflow_declared
             && self.svg_overflow(id, overflow_cascade) == [OverflowKeyword::Visible; 2])
         .then(|| {
