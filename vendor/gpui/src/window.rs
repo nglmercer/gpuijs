@@ -4518,6 +4518,7 @@ impl Window {
         if from_queue
             && result.propagate
             && let PlatformInput::KeyDown(key_down) = &event
+            && key_down.keystroke.modifiers.is_subset_of(&Modifiers::shift())
             && let Some(input) = key_down.keystroke.key_char.as_ref().cloned()
             && let Some(mut input_handler) = self.platform_window.take_input_handler()
         {
