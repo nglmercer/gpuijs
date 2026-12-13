@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AbsoluteLength, AnyElement, Context, DefiniteLength, Image, ImageFormat, ImageSource,
-    InteractiveElement, IntoElement, Length, ParentElement, RenderImage, StyleRefinement, Styled,
-    Window, canvas, div, img, px,
+    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, RenderImage, StyleRefinement,
+    Styled, StyledImage, Window, canvas, div, img, px,
 };
 
 use lightningcss::properties::overflow::OverflowKeyword;
@@ -290,12 +290,17 @@ impl Root {
             };
             wrapper.style().size.width.get_or_insert(px(w).into());
             wrapper.style().size.height.get_or_insert(px(h).into());
-            let overflowed = img(ImageSource::Render(image))
+            // Percentage-sized SVGs are laid out larger or smaller than the intrinsic size the
+            // raster markup was measured at. Fractions scale the overflow child with the wrapper
+            // just as the plain image path does, instead of freezing it at intrinsic px.
+            let fraction = |value: f32, of: f32| DefiniteLength::Fraction(value / of);
+            let overflowed = div()
                 .absolute()
-                .left(px(viewport.offset.0))
-                .top(px(viewport.offset.1))
-                .w(px(viewport.size.0))
-                .h(px(viewport.size.1));
+                .left(fraction(viewport.offset.0, w))
+                .top(fraction(viewport.offset.1, h))
+                .w(fraction(viewport.size.0, w))
+                .h(fraction(viewport.size.1, h))
+                .child(img(ImageSource::Render(image)).object_fit(ObjectFit::Fill).size_full());
             return wrapper.child(overflowed).into_any_element();
         }
         if images.len() > 1 {
