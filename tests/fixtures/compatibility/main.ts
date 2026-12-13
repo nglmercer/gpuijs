@@ -96,6 +96,12 @@ await withWindow(window, async () => {
         },
       }, process.env.GPUIJS_COMPAT_SURFACE ?? join(dirname(process.env.GPUIJS_BENCH_SOCKET), "compatibility-surface.png"))
       : [];
+    const closeAndWait = async (win: InstanceType<typeof Window>) => {
+      if (win.isDestroyed()) return;
+      const closed = new Promise<void>((resolve) => win.once("closed", () => resolve()));
+      win.close();
+      await closed;
+    };
     const report = await lab.run({
       extraProbes: [...surfaces, startup, resize, { name: "CSS · CSS.supports works before the first window", run() {
         equal(startupSupports, { grid: true, invalid: false, windows: 0 });
@@ -103,7 +109,7 @@ await withWindow(window, async () => {
         equal(startupParsing, { text: "Ready", windows: 0 });
       } }, { name: "CSS · Computed style works immediately after opening a window", run() {
         equal(startupDisplay, "grid");
-      } }, { name: "DOM · Range constructors follow the active native window", run() {
+      } }, { name: "DOM · Range constructors follow the active native window", timeoutMs: 4000, async run() {
         const second = new Window({ width: 480, height: 360, title: "Range window scope" });
         try {
           const secondRoot = withWindow(second, () => document.documentElement);
@@ -113,9 +119,9 @@ await withWindow(window, async () => {
           equal(new Range().startContainer === firstRoot, true);
           equal(withWindow(second, () => new Range().startContainer === secondRoot), true);
         } finally {
-          second.close();
+          await closeAndWait(second);
         }
-      } }, { name: "DOM · hasFocus reads the current window's activation", run() {
+      } }, { name: "DOM · hasFocus reads the current window's activation", timeoutMs: 4000, async run() {
         const second = new Window({ width: 480, height: 360, title: "Document focus scope" });
         const [initial, other] = [window.state.focused, second.state.focused];
         try {
@@ -127,9 +133,9 @@ await withWindow(window, async () => {
         } finally {
           window.state.focused = initial;
           second.state.focused = other;
-          second.close();
+          await closeAndWait(second);
         }
-      } }, { name: "DOM · Selection and editing stay in their native window", async run(signal) {
+      } }, { name: "DOM · Selection and editing stay in their native window", timeoutMs: 4000, async run(signal) {
         const firstSelection = document.getSelection()!;
         const first = mountEditor("First");
         const secondWindow = new Window({ width: 480, height: 360, title: "Second editor" });
@@ -184,7 +190,7 @@ await withWindow(window, async () => {
           withWindow(secondWindow, () => { document.onselectionchange = null; });
           firstSelection.removeAllRanges();
           first.remove();
-          secondWindow.close();
+          await closeAndWait(secondWindow);
         }
       } }],
       match: process.env.GPUIJS_COMPAT_MATCH,
