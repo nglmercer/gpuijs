@@ -54,8 +54,10 @@ pub fn default_thumb(used_dark: bool) -> Hsla {
 
 /// How far the thumb sits in from the container's edge, so it doesn't hug the border.
 const EDGE_INSET: f32 = 2.0;
-/// The shortest thumb, in px, however much content there is to scroll.
+/// The shortest thumb when the track can also leave enough room to drag.
 const MIN_THUMB: f32 = 24.0;
+/// Reserve this much travel on long tracks, or half of a short track.
+const MIN_THUMB_TRAVEL: f32 = 8.0;
 
 /// The thumb's thickness for a `scrollbar-width` value: `thin` is a slim overlay thumb,
 /// `auto` (the initial value) a classic-width one, still painted as an overlay.
@@ -74,9 +76,10 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
     if !(track > 0.0 && visible > 0.0 && max_offset > 0.0) {
         return None;
     }
+    let max_len = track - MIN_THUMB_TRAVEL.min(track / 2.0);
     let len = (track * visible / (visible + max_offset))
-        .max(MIN_THUMB.min(track))
-        .min(track);
+        .max(MIN_THUMB)
+        .min(max_len);
     let offset = if offset.is_finite() {
         offset.clamp(0.0, max_offset)
     } else {
@@ -261,8 +264,9 @@ mod tests {
         // Tons of content: the raw thumb would be under 2px; the minimum keeps it grabbable.
         // (200 * 10 / 10010 = 0.19…, clamped to MIN_THUMB.)
         assert_eq!(thumb(200.0, 10.0, 10_000.0, 0.0), Some((0.0, MIN_THUMB)));
-        // A track shorter than the minimum gets a full-track thumb.
-        assert_eq!(thumb(16.0, 8.0, 800.0, 800.0), Some((0.0, 16.0)));
+        // Short tracks still leave travel for the thumb to reach both ends.
+        assert_eq!(thumb(16.0, 8.0, 800.0, 0.0), Some((0.0, 8.0)));
+        assert_eq!(thumb(16.0, 8.0, 800.0, 800.0), Some((8.0, 8.0)));
         // Offsets past either end clamp to the ends.
         assert_eq!(thumb(200.0, 200.0, 200.0, 999.0), Some((100.0, 100.0)));
         assert_eq!(thumb(200.0, 200.0, 200.0, -50.0), Some((0.0, 100.0)));
@@ -313,8 +317,8 @@ mod tests {
                 (0.0, 192.0, 96.0, 6.0, 3.0),    // horizontal thumb
             ]
         );
-        assert_eq!(list[0].1, track);
-        assert_eq!(list[1].1, DEFAULT_THUMB);
+        assert_eq!(list[0].color, track);
+        assert_eq!(list[1].color, DEFAULT_THUMB);
         // No track color: thumbs only.
         let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
         assert_eq!(rects(&list).len(), 2);
@@ -334,9 +338,10 @@ mod tests {
         // Symmetrically for height.
         let list = bars((0.0, 0.0), (100.0, 4.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
         assert_eq!(rects(&list), vec![(0.0, 0.0, 32.0, 2.0, 1.0)]);
-        // 20px square, 6px thumbs: the shortened 12px tracks are all thumb (under the minimum).
+        // 20px square, 6px thumbs: the shortened 12px tracks reserve half for travel.
         let list = bars((0.0, 0.0), (20.0, 20.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
-        assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 12.0, 3.0), (0.0, 12.0, 12.0, 6.0, 3.0)]);
+        assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 6.0, 3.0), (0.0, 12.0, 6.0, 6.0, 3.0)]);
+        assert!(list.iter().all(|bar| bar.thumb.is_some()));
         // Every small frame in both axes: bars, if any, lie inside the frame.
         for w in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
             for h in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
