@@ -1,0 +1,21 @@
+{
+  "name": "@gpuijs/linux-arm64",
+  "version": "0.1.0",
+  "description": "The gpuijs native host for Linux (ARM64)",
+  "license": "MIT",
+  "homepage": "https://gpuijs.dev",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Gpuijs/gpuijs.git",
+    "directory": "npm/linux-arm64"
+  },
+  "os": [
+    "linux"
+  ],
+  "cpu": [
+    "arm64"
+  ],
+  "files": [
+    "gpuijs"
+  ]
+}

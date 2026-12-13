@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-// Exercise the real Vue demo and a failing sidecar through the public dev command.
+// Exercise the Vue demo through the public dev command or a portable launcher.
 import assert from "node:assert/strict";
 import { cpSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,10 +14,10 @@ const timeoutMs = 30_000;
 const benchPath = join(profile, "view.sock");
 const { GPUIJS_WINDOW_SIZE: _fixedSize, ...env } = process.env;
 
-async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe", "pipe">) => Promise<T>) {
+async function withApp<T>(app: string, run: (app: Bun.Subprocess<"ignore", "pipe", "pipe">) => Promise<T>, launcher?: string) {
   const data = join(profile, "data-" + basename(app));
   mkdirSync(data);
-  const child = Bun.spawn([process.execPath, cli, "dev", app], {
+  const child = Bun.spawn(launcher ? [launcher] : [process.execPath, cli, "dev", app], {
     env: { ...env, GPUIJS_DATA_DIR: data, GPUIJS_INDEXEDDB: join(data, "indexeddb.sqlite"), GPUIJS_BENCH_SOCKET: benchPath },
     detached: true, stdin: "ignore", stdout: "pipe", stderr: "pipe",
   });
@@ -88,10 +88,10 @@ async function captureDemo(child: Bun.Subprocess) {
       await Bun.sleep(80);
     }
   }
-  throw new Error(`The Vue demo never rendered (CLI exit: ${child.exitCode})`);
+  throw new Error(`The Vue demo never rendered (exit: ${child.exitCode})`);
 }
 
-try {
+async function checkDevStartup() {
   const source = join(root, "examples/vue-demo");
   const demo = join(profile, "demo");
   mkdirSync(join(demo, "node_modules/@gpuijs"), { recursive: true });
@@ -124,6 +124,20 @@ try {
   assert.match(fatal.err, /Vue startup test: intentional connected sidecar failure/);
   if (fatal.failure) throw new Error(`${fatal.failure}\n${fatal.out}\n${fatal.err}`);
   console.log("Connected sidecar startup failure:", fatal.result);
+}
+
+try {
+  const args = process.argv.slice(2);
+  if (!args.length) {
+    await checkDevStartup();
+  } else if (args[0] === "--packaged" && args.length === 2) {
+    const launcher = resolve(args[1]);
+    const portable = await withApp(dirname(launcher), captureDemo, launcher);
+    if (portable.failure) throw new Error(`${portable.failure}\n${portable.out}\n${portable.err}`);
+    console.log("Packaged Vue demo:", portable.result);
+  } else {
+    throw new Error("Usage: tools/run-vue-startup.ts [--packaged <AppRun>]");
+  }
 } finally {
   rmSync(profile, { recursive: true, force: true });
 }
