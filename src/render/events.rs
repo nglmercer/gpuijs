@@ -381,7 +381,10 @@ impl Root {
                 if reported.wheel_seq.get() > 0 {
                     init["seq"] = json!(reported.wheel_seq.get());
                 }
-                bridge.event(id, "wheel", with_hit(init, pointer_target(window)));
+                let target = window
+                    .hover_target_ignoring(crate::scrollbar::THUMB_HIT)
+                    .map(|tag| tag & (PSEUDO_TEXT - 1));
+                bridge.event(id, "wheel", with_hit(init, target));
             });
         }
         el
