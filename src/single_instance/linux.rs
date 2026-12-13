@@ -1,7 +1,10 @@
 use std::{
     fs::{self, DirBuilder, File, OpenOptions, TryLockError},
     io::{self, ErrorKind},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    os::{
+        fd::AsRawFd,
+        unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
 };
 
@@ -22,8 +25,22 @@ fn runtime_dir() -> io::Result<PathBuf> {
         return Ok(path);
     }
 
+    let system_runtime = PathBuf::from(format!("/run/user/{uid}"));
+    if is_private_dir(&system_runtime, uid) {
+        return Ok(system_runtime);
+    }
+
     // Standalone X11 sessions and some WSL configurations lack a private runtime directory.
-    let fallback = PathBuf::from(format!("/tmp/gpuijs-runtime-{uid}"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|path| {
+            path.is_absolute()
+                && path.metadata().is_ok_and(|meta| {
+                    meta.is_dir() && meta.uid() == uid && meta.mode() & 0o022 == 0
+                })
+        })
+        .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "no usable home directory"))?;
+    let fallback = home.join(".gpuijs-runtime");
     match DirBuilder::new().mode(0o700).create(&fallback) {
         Ok(()) => {}
         Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
@@ -36,6 +53,15 @@ fn runtime_dir() -> io::Result<PathBuf> {
         ));
     }
     Ok(fallback)
+}
+
+fn socket_path(directory: &File, stem: &str) -> PathBuf {
+    // sockaddr_un limits the supplied path to 107 bytes. Each process can use its own
+    // short directory-descriptor path to reach the same filesystem socket.
+    PathBuf::from(format!(
+        "/proc/self/fd/{}/{stem}.sock",
+        directory.as_raw_fd()
+    ))
 }
 
 fn claim(lock: &File, socket: &Path) -> io::Result<Option<ipc::IpcListener>> {
@@ -71,7 +97,10 @@ pub fn request(
         format!("locating the single-instance runtime directory failed: {error}")
     })?;
     let stem = format!("gpuijs-single-{}", key_id(key));
-    let socket = dir.join(format!("{stem}.sock"));
+    let directory = File::open(&dir).map_err(|error| {
+        format!("opening the single-instance runtime directory failed: {error}")
+    })?;
+    let socket = socket_path(&directory, &stem);
     let lock = OpenOptions::new()
         .read(true)
         .write(true)
@@ -117,10 +146,17 @@ mod tests {
 
     #[test]
     fn lock_excludes_a_second_owner_and_recovers_a_stale_socket() {
-        let dir = runtime_dir().unwrap();
-        let stem = format!("gpuijs-single-test-{}", std::process::id());
+        let test_dir = runtime_dir()
+            .unwrap()
+            .join(format!("gpuijs-test-{}", std::process::id()));
+        let dir = test_dir.join("long-path".repeat(16));
+        fs::create_dir_all(&dir).unwrap();
+        let stem = "test-launch";
         let lock_path = dir.join(format!("{stem}.lock"));
-        let socket = dir.join(format!("{stem}.sock"));
+        let primary_dir = File::open(&dir).unwrap();
+        let secondary_dir = File::open(&dir).unwrap();
+        let socket = socket_path(&primary_dir, stem);
+        let client_socket = socket_path(&secondary_dir, stem);
         let open_lock = || {
             OpenOptions::new()
                 .write(true)
@@ -139,7 +175,7 @@ mod tests {
             "--from another launch".to_owned(),
         ];
         write_launch(
-            ipc::IpcStream::connect(&socket).unwrap(),
+            ipc::IpcStream::connect(&client_socket).unwrap(),
             &args,
             "/work dir",
         )
@@ -158,7 +194,6 @@ mod tests {
         assert!(socket.exists());
         assert!(claim(&second, &socket).unwrap().is_some());
         drop(second);
-        fs::remove_file(lock_path).unwrap();
-        fs::remove_file(socket).unwrap();
+        fs::remove_dir_all(test_dir).unwrap();
     }
 }
