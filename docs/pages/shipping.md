@@ -7,7 +7,7 @@ bunx gpuijs build .                                                   # unsigned
 bunx gpuijs build . --sign "Developer ID Application: Jane Doe (TEAMID)"   # macOS only
 ```
 
-The result is `<app-dir>/.gpuijs/<Name>.app` on macOS, `<app-dir>/.gpuijs/<Name>-linux-<arch>` on Linux, or `<app-dir>/.gpuijs/<Name>-windows-x64` on Windows.
+The result is `<app-dir>/.gpuijs/<Name>.app` on macOS, `<app-dir>/.gpuijs/<Name>-linux-<arch>` on Linux, or `<app-dir>/.gpuijs/<Name>-windows-<arch>` on Windows.
 
 ## Name, identifier and version
 
@@ -86,6 +86,18 @@ For both launches, verify the following.
 4. Resize, minimize and restore the window. Verify the controls repaint and still respond. With notifications enabled, click Notify and select the toast to focus the app.
 
 ## What's in the Linux package
+
+The platform host packages are `@gpuijs/linux-x64` and `@gpuijs/linux-arm64`. Keep optional dependencies enabled so the package manager can install the matching host with `@gpuijs/core`. Until matching releases are published, use a [source build](cli.html#install-from-a-pinned-git-revision).
+
+Build on a matching Linux machine with Bun, npm, Rust and the [Linux build libraries](contributing.html). The packer also uses `readelf` from binutils.
+
+```sh
+bun install --frozen-lockfile
+cargo build --locked --release --bin gpuijs
+scripts/pack-linux.sh
+```
+
+The packer writes the host and core npm tarballs under `target/linux-pack`. It installs them in a temporary project and builds the Vue demo through the installed CLI. On a Wayland or X11 desktop, run the printed `AppRun` path to start the portable demo. Linux CI runs the packaging checks and exercises the portable demo under Wayland on x64 and ARM64.
 
 ```text
 My App-linux-x86_64/
