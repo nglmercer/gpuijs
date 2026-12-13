@@ -112,11 +112,11 @@ impl Walk<'_> {
         let mut overflow_axes = [false, false];
         for (_, d) in &decls {
             let axes = match d {
-                Property::Overflow(_) => Some([true, true]),
+                Property::All(_) | Property::Overflow(_) => Some([true, true]),
                 Property::OverflowX(_) => Some([true, false]),
                 Property::OverflowY(_) => Some([false, true]),
                 Property::Unparsed(unparsed) => match unparsed.property_id {
-                    PropertyId::Overflow => Some([true, true]),
+                    PropertyId::All | PropertyId::Overflow => Some([true, true]),
                     PropertyId::OverflowX => Some([true, false]),
                     PropertyId::OverflowY => Some([false, true]),
                     _ => None,
