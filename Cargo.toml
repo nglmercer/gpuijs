@@ -138,7 +138,11 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   platform/linux/{x11,wayland}/window.rs, platform/windows/{window,directx_renderer}.rs);
 #   DirectWrite RTL glyph positions from the run baseline origin, with glyph advances and
 #   direction carried on shaped glyphs so caret geometry and hit-testing follow visual order
-#   (platform/windows/direct_write.rs, text_system/{line,line_layout}.rs).
+#   (platform/windows/direct_write.rs, text_system/{line,line_layout}.rs); Windows DirectX
+#   group compositing for filter blur/drop-shadow, backdrop blur, clip-path, mask-image and
+#   mix-blend-mode through half-size separable blur targets, an immutable target copy and
+#   over-correct alpha blending (platform/windows/{directx_renderer.rs,shaders.hlsl},
+#   build.rs).
 # - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }
