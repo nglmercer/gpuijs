@@ -14,7 +14,7 @@ if [ "$(uname)" = "Darwin" ]; then
     cp "target/${arch#*:}-apple-darwin/release/gpuijs" "npm/darwin-${arch%%:*}/gpuijs"
   done
 fi
-dirs=""
+dirs="js"
 for plat in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64; do
   [ -f "npm/$plat/package.json" ] || continue
   # A package only publishes from a checkout whose binary exists: stale or empty hosts never ship.
@@ -22,4 +22,4 @@ for plat in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-arm64 win32-x64;
   [ -f "npm/$plat/$bin" ] || continue
   dirs="$dirs npm/$plat"
 done
-for dir in $dirs js; do cp LICENSE "$dir/"; (cd "$dir" && npm publish --access public "$@"); done
+for dir in $dirs; do cp LICENSE "$dir/"; (cd "$dir" && npm publish --access public "$@"); done
