@@ -868,6 +868,7 @@ impl Root {
         // IntersectionObserver clips targets by ancestors whose overflow isn't visible.
         let clips = |value: Option<gpui::Overflow>| value.is_some_and(|v| v != gpui::Overflow::Visible);
         let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
+        let user_scroll_y = shown.overflow.y == Some(gpui::Overflow::Scroll);
         let scroll_behavior = if c.smooth_scroll { "smooth" } else { "auto" };
         Some(move |layout: BoxLayout, window: &Window| {
             let BoxLayout {
@@ -905,6 +906,7 @@ impl Root {
                 let max = handle.max_offset();
                 rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
                 rect["scrollBehavior"] = json!(scroll_behavior);
+                rect["userScrollY"] = json!(user_scroll_y);
             }
             if let Some((width, height)) = device_content_size {
                 rect["deviceContentWidth"] = json!(width);

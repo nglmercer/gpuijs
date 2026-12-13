@@ -356,20 +356,27 @@ impl Render for RangeInput {
             .children(self.native_appearance.get().then_some(track))
             .child(knob)
             .child(gpui::canvas(move |b, _, _, _| bounds.set(Some(b)), |_, _, _, _| {}).absolute().size_full());
-        if disabled || self.inert.get() {
-            // Disabled (or inert): painted only, no focus, keys or pointer of its own.
+        if disabled {
             return div().size_full().child(drawn);
         }
-        div()
+        let control = div()
             .size_full()
             .key_context(RANGE_CONTEXT)
-            .track_focus(&self.focus)
             .on_action(cx.listener(Self::step_back))
             .on_action(cx.listener(Self::step_forward))
             .on_action(cx.listener(Self::page_back))
             .on_action(cx.listener(Self::page_forward))
             .on_action(cx.listener(Self::home))
-            .on_action(cx.listener(Self::end))
+            .on_action(cx.listener(Self::end));
+        if self.inert.get() {
+            // Register keyboard focus without Div's automatic focus-on-press hitbox.
+            let focus = self.focus.clone();
+            return control
+                .on_children_prepainted(move |_, window, cx| window.set_focus_handle(&focus, cx))
+                .child(drawn);
+        }
+        control
+            .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))

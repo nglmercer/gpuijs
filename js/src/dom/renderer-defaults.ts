@@ -10,6 +10,7 @@ import { INTERACTIVE, type HostElement } from "./host-node.ts";
 import { subtree } from "./wire-props.ts";
 import type { RendererEventState } from "./renderer-events.ts";
 import type { createRendererDomEvents, RendererReport } from "./renderer-dom-events.ts";
+import { scrollPage } from "./scroll.ts";
 
 const IMPLICIT_SUBMIT_TYPES = new Set(["text", "search", "tel", "url", "email", "password", "date", "month", "week", "time", "datetime-local", "number"]);
 
@@ -205,10 +206,17 @@ export function createRendererDefaults({
     postToggle(input);
   }
 
-  // A key's default action once its listeners let it: Escape closes the topmost modal
-  // dialog, and Tab moves focus through the focusable elements.
+  // A key's default action runs after its listeners and the editing controller.
   function keyDefault(msg: RendererReport, prevented: boolean) {
     if (prevented || (msg.key != null && editKeydown({ ...msg, key: msg.key }))) return;
+    if ((msg.key === "PageUp" || msg.key === "PageDown") && !msg.ctrlKey && !msg.metaKey && !msg.altKey && !msg.shiftKey) {
+      const target = state.focused?.isConnected ? state.focused : body;
+      // Native range controls already use page keys to step their value.
+      if (target.tag !== "input" || inputTypeOf(target) !== "range") {
+        scrollPage(target, msg.key === "PageDown" ? 1 : -1);
+      }
+      return;
+    }
     const menuKey = msg.key === "ContextMenu" || (msg.key === "F10" && msg.shiftKey);
     if (menuKey && !msg.repeat && !msg.ctrlKey && !msg.metaKey && !msg.altKey) {
       const target = state.focused && instances.has(state.focused.hid) ? state.focused : body;
