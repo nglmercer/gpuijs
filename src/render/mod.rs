@@ -585,15 +585,20 @@ impl Root {
             svgs: RefCell::default(),
             rasterize: {
                 let renderer = cx.svg_renderer();
-                // The first SVG with text loads the system font database (~0.5 s). That happens
-                // off the UI thread; SVGs with text wait for it (see `svg`) and then redraw.
+                // The first SVG with text loads system fonts (~0.5 s), as overflow measurement
+                // does for its own database. Both happen off the UI thread; SVGs with text wait
+                // for them (see `svg`) and then redraw.
                 let warm = renderer.clone();
                 let loading = cx.background_executor().spawn(async move {
                     let text = br#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><text>a</text></svg>"#;
                     let _ = Image::from_bytes(ImageFormat::Svg, text.to_vec()).to_image_data(warm);
                 });
+                let measuring = cx
+                    .background_executor()
+                    .spawn(async move { crate::svg::warm_font_db() });
                 cx.spawn(async move |this, cx| {
                     loading.await;
+                    measuring.await;
                     let _ = this.update(cx, |root, cx| {
                         root.svg_fonts_ready = true;
                         cx.notify();

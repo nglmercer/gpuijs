@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::fmt::Write;
 use std::rc::Rc;
+use std::sync::{Arc, LazyLock};
 
 use gpui::{Hsla, Rgba};
 use lightningcss::traits::Parse;
@@ -81,6 +82,23 @@ pub struct OverflowViewport {
     pub offset: (f32, f32),
 }
 
+/// The system font database overflow measurement shares with every expanded SVG, loaded once.
+/// Rasterization loads gpui's database separately; keeping this one off the UI thread matters
+/// because scanning system fonts takes hundreds of milliseconds.
+fn font_db() -> Arc<usvg::fontdb::Database> {
+    static FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
+        let mut db = usvg::fontdb::Database::new();
+        db.load_system_fonts();
+        Arc::new(db)
+    });
+    FONT_DB.clone()
+}
+
+/// Load the measurement font database ahead of the first text SVG (see `Root::new`).
+pub fn warm_font_db() {
+    let _ = font_db();
+}
+
 /// Wrap `inner` in a viewport covering the drawing's stroke/filter bounds when they escape the
 /// element's `w`×`h` CSS box. `k` is the device scale the final image is rasterized at.
 ///
@@ -88,7 +106,11 @@ pub struct OverflowViewport {
 /// the root directly at that box clips them instead, so the drawing is nested unchanged inside
 /// an outer SVG whose viewBox uses CSS px around those bounds.
 pub fn expand_overflow(inner: &str, (w, h): (f32, f32), k: f32) -> Option<OverflowViewport> {
-    let tree = usvg::Tree::from_str(inner, &usvg::Options::default()).ok()?;
+    let mut options = usvg::Options::default();
+    if inner.contains("<text") {
+        options.fontdb = font_db();
+    }
+    let tree = usvg::Tree::from_str(inner, &options).ok()?;
     if !tree.root().has_children() {
         return None;
     }
@@ -531,6 +553,17 @@ mod tests {
         assert!(viewport.markup.contains("overflow=\"visible\""));
         assert!(viewport.markup.contains("viewBox=\"-"));
         assert!(viewport.markup.contains("<svg"));
+    }
+
+    #[test]
+    fn overflow_viewport_includes_text_bounds() {
+        warm_font_db();
+        if font_db().is_empty() {
+            return; // A fontless CI image cannot measure text, but can still parse shapes.
+        }
+        let text = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" overflow="visible"><text x="-40" y="0" font-size="12">label</text></svg>"#;
+        let viewport = expand_overflow(text, (1.0, 1.0), 2.0).unwrap();
+        assert!(viewport.offset.0 <= -40.0, "{viewport:?}");
     }
 
     #[test]

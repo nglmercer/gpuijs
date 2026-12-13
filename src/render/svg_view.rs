@@ -180,6 +180,12 @@ impl Root {
             && c.overflow.iter().all(|o| *o == OverflowKeyword::Visible))
         .then(|| {
             let inner = svg::overflow_inner_markup(&self.tree, id, &paints_of, (w, h), font);
+            // Text bounds need system fonts, as rasterization does. While those load, this frame
+            // takes the ordinary markup path below, which holds the box blank; the redraw after
+            // loading measures and expands it.
+            if inner.contains("<text") && !self.svg_fonts_ready {
+                return None;
+            }
             self.overflow_viewport(id, &inner, (w, h), k)
         })
         .flatten();
