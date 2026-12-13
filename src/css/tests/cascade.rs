@@ -144,6 +144,18 @@ fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
     assert!(inner(".x { overflow: revert; all: initial }", "x").overflow_declared);
     assert!(!inner(".x { all: initial; overflow: revert }", "x").overflow_declared);
     assert!(!inner(".x { all: initial; overflow-x: revert }", "x").overflow_declared);
+
+    for declaration in ["all: inherit", "overflow: inherit"] {
+        let css = format!(".parent {{ overflow: hidden }} .child {{ {declaration} }}");
+        let c = styles(&css, "parent", "child", None, WIDE).remove(&3).unwrap();
+        assert!(c.overflow_declared, "{declaration}");
+        assert!(
+            c.overflow
+                .iter()
+                .all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Hidden),
+            "{declaration}"
+        );
+    }
 }
 
 #[test]

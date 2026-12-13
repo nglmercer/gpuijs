@@ -4,6 +4,7 @@ use std::rc::Rc;
 use gpui::AlignItems;
 use lightningcss::declaration::DeclarationBlock;
 use lightningcss::properties::{Property, PropertyId};
+use lightningcss::properties::overflow::OverflowKeyword;
 
 use crate::css::props::{Builder, Ctx, Disp, ScrollBehavior};
 use crate::css::{Entry, value_text};
@@ -111,6 +112,7 @@ impl Walk<'_> {
         // author declarations (`initial` and `unset` are visible for non-inherited overflow), so
         // only a rollback clears these axis flags in cascade order.
         let mut overflow_axes = [false, false];
+        let mut overflow_inherit = [false, false];
         for (_, d) in &decls {
             let axes = match d {
                 Property::All(_) | Property::Overflow(_) => Some([true, true]),
@@ -129,9 +131,14 @@ impl Walk<'_> {
             let rollback = value
                 .as_deref()
                 .is_some_and(|text| text.trim().eq_ignore_ascii_case("revert"));
+            let inherit = !rollback
+                && value
+                    .as_deref()
+                    .is_some_and(|text| text.trim().eq_ignore_ascii_case("inherit"));
             for axis in 0..2 {
                 if axes[axis] {
                     overflow_axes[axis] = !rollback;
+                    overflow_inherit[axis] = inherit;
                 }
             }
         }
@@ -226,7 +233,23 @@ impl Walk<'_> {
             }
             (url, place)
         });
-        let overflow = b.computed_overflow();
+        let mut overflow = b.computed_overflow();
+        if overflow_inherit.iter().any(|inherit| *inherit) {
+            for axis in 0..2 {
+                if overflow_inherit[axis] {
+                    overflow[axis] = parent.overflow[axis];
+                }
+            }
+            // Copying only one axis can change how `visible` on the other computes.
+            let [x, y] = overflow;
+            let compute = |axis, other| match (axis, other) {
+                (_, OverflowKeyword::Visible | OverflowKeyword::Clip) => axis,
+                (OverflowKeyword::Visible, _) => OverflowKeyword::Auto,
+                (OverflowKeyword::Clip, _) => OverflowKeyword::Hidden,
+                _ => axis,
+            };
+            overflow = [compute(x, y), compute(y, x)];
+        }
         let smooth_scroll = match b.scroll_behavior {
             ScrollBehavior::Auto => false,
             ScrollBehavior::Smooth => true,
@@ -322,6 +345,7 @@ impl Walk<'_> {
                 scrollbar_width: ctx.scrollbar_width,
                 scrollbar_color: ctx.scrollbar_color,
                 smooth_scroll,
+                overflow,
                 color_scheme: ctx.color_scheme,
                 selection: parent.selection,
                 rtl: ctx.rtl,

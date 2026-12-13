@@ -15,6 +15,7 @@ use gpui::{
     AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, TextStyleRefinement, black, white,
 };
 use lightningcss::declaration::DeclarationBlock;
+use lightningcss::properties::overflow::OverflowKeyword;
 use pseudo::generated;
 
 use crate::css::props::{
@@ -264,6 +265,8 @@ struct Inherited {
     scrollbar_color: Option<(Hsla, Hsla)>,
     /// The parent's used `scroll-behavior` for an explicit `inherit`.
     smooth_scroll: bool,
+    /// The parent's computed overflow, for an explicit `inherit` of a normally uninherited property.
+    overflow: [OverflowKeyword; 2],
     color_scheme: ColorScheme,
     /// `::selection` colors in scope; see `Computed::selection`.
     selection: Option<(Option<Hsla>, Option<Hsla>)>,
@@ -335,6 +338,7 @@ impl Inherited {
             && self.scrollbar_width == other.scrollbar_width
             && self.scrollbar_color == other.scrollbar_color
             && self.smooth_scroll == other.smooth_scroll
+            && self.overflow == other.overflow
             && self.color_scheme == other.color_scheme
             && self.selection == other.selection
             && self.rtl == other.rtl
@@ -367,6 +371,7 @@ struct MemoKey {
     scrollbar_width: ScrollbarWidth,
     scrollbar_color: Option<([u32; 4], [u32; 4])>,
     smooth_scroll: bool,
+    overflow: [u8; 2],
     color_scheme: ColorScheme,
     /// The inherited `::selection` colors: a cascade passes them down, so they key it.
     selection: Option<(Option<[u32; 4]>, Option<[u32; 4]>)>,
@@ -526,6 +531,7 @@ pub fn restyle_in_place(
         scrollbar_width: ScrollbarWidth::Auto,
         scrollbar_color: None,
         smooth_scroll: false,
+        overflow: [OverflowKeyword::Visible; 2],
         color_scheme: ColorScheme::default(),
         selection: None,
         rtl: false,
@@ -1134,6 +1140,7 @@ impl Walk<'_> {
             scrollbar_width: parent.scrollbar_width,
             scrollbar_color: parent.scrollbar_color.map(|(t, b)| (hsla_bits(t), hsla_bits(b))),
             smooth_scroll: parent.smooth_scroll,
+            overflow: parent.overflow.map(|o| o as u8),
             color_scheme: parent.color_scheme,
             selection: parent
                 .selection
