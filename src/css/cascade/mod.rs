@@ -134,6 +134,7 @@ pub struct Computed {
     /// Boxed: most elements have none, and an inline one would make every node several KB.
     pub hover: Option<Box<StateStyle>>,
     pub active: Option<Box<StateStyle>>,
+    pub active_focus: Option<Box<StateStyle>>,
     pub focus: Option<Box<StateStyle>>,
     /// Hovered while focused; only computed when both states have rules.
     pub hover_focus: Option<Box<StateStyle>>,
@@ -1067,6 +1068,10 @@ impl Walk<'_> {
             overflow_cascade,
             hover,
             active: with_state(HOVER | ACTIVE).map(state_style),
+            active_focus: stateful.iter().any(|e| e.states & ACTIVE != 0)
+                .then(|| with_state(HOVER | ACTIVE | FOCUS))
+                .flatten()
+                .map(state_style),
             focus,
             hover_focus,
             focus_visible,

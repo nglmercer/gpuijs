@@ -119,6 +119,14 @@ fn pressed_style_keeps_its_overflow_cascade() {
 }
 
 #[test]
+fn important_focus_overflow_wins_during_press() {
+    let c = inner(".x:active { overflow: hidden } .x:focus { overflow: visible !important }", "x");
+    use lightningcss::properties::overflow::OverflowKeyword::{Hidden, Visible};
+    assert_eq!(c.active.expect("pressed style").overflow.axes, [Hidden; 2]);
+    assert_eq!(c.active_focus.expect("focused pressed style").overflow.axes, [Visible; 2]);
+}
+
+#[test]
 fn inline_style_vs_important() {
     let c = styles(
         ".x { padding-top: 1px; padding-left: 9px !important }",

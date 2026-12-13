@@ -288,7 +288,7 @@ impl Root {
     }
 
     /// Whether something inside `id` has focus.
-    fn focus_inside(&self, id: u64) -> bool {
+    pub(super) fn focus_inside(&self, id: u64) -> bool {
         let tree = &self.tree;
         self.states.iter().filter(|(_, s)| s.focused).any(|(&f, _)| {
             std::iter::successors(tree.nodes.get(&f).and_then(|n| n.parent), |&p| tree.nodes.get(&p).and_then(|n| n.parent))

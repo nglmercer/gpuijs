@@ -10,7 +10,7 @@ use gpui::{
 
 use lightningcss::properties::overflow::OverflowKeyword;
 
-use crate::css::cascade::{Computed, OverflowCascade};
+use crate::css::cascade::{Computed, OverflowCascade, StateStyle};
 use crate::css::props::{Disp, REM};
 use crate::css::warn_once;
 use crate::svg;
@@ -87,30 +87,32 @@ fn identity_transform(style: &StyleRefinement) -> bool {
         && style.skew.is_none_or(|s| s.x == 0.0 && s.y == 0.0)
 }
 
-// GPUI applies the hovered-and-pressed cascade to its interactive boxes. Only use
-// it for the raster when pressing actually changed overflow, so e.g. an active
-// box shadow doesn't replace the overflow set by the current focus state.
-fn pressed_overflow(c: &Computed) -> Option<OverflowCascade> {
-    let pressed = c.active.as_deref()?.overflow;
-    let hovered = c.hover.as_deref().map_or(c.overflow_cascade, |state| state.overflow);
-    (pressed != hovered).then_some(pressed)
-}
-
 impl Root {
     fn press_path(&self, target: Option<u64>) -> impl Iterator<Item = u64> + '_ {
         std::iter::successors(target, |id| self.tree.nodes.get(id)?.parent)
     }
 
     pub(super) fn svg_press_changes_overflow(&self, target: Option<u64>) -> bool {
-        self.press_path(target)
-            .any(|id| self.styles.get(&id).is_some_and(|c| pressed_overflow(c).is_some()))
+        self.press_path(target).any(|id| self.styles.get(&id).is_some_and(|c| {
+            let differs = |pressed: Option<&StateStyle>, idle: Option<&StateStyle>| {
+                let overflow = idle.map_or(c.overflow_cascade, |style| style.overflow);
+                pressed.is_some_and(|pressed| pressed.overflow != overflow)
+            };
+            differs(c.active.as_deref(), c.hover.as_deref())
+                || differs(c.active_focus.as_deref(), c.hover_focus.as_deref().or(c.focus.as_deref()).or(c.hover.as_deref()))
+        }))
+    }
+
+    pub(super) fn focused_press_style<'a>(&self, id: u64, c: &'a Computed) -> Option<&'a StateStyle> {
+        let pressed = c.active_focus.as_deref()?;
+        (self.states.get(&id).is_some_and(|s| s.focused) || self.focus_inside(id)).then_some(pressed)
     }
 
     fn svg_overflow_cascade(&self, id: u64, c: &Computed) -> OverflowCascade {
-        if let Some(pressed) = pressed_overflow(c)
+        if let Some(pressed) = self.focused_press_style(id, c).or(c.active.as_deref())
             && self.press_path(self.reported.down_target.get()).any(|pressed_id| pressed_id == id)
         {
-            return pressed;
+            return pressed.overflow;
         }
         self.target_state(id, c).map_or(c.overflow_cascade, |state| state.overflow)
     }
@@ -331,6 +333,9 @@ impl Root {
             };
             wrapper.style().size.width.get_or_insert(px(w).into());
             wrapper.style().size.height.get_or_insert(px(h).into());
+            // The expanded raster and its wrapper must agree even when the unpressed style clips.
+            wrapper.style().overflow.x = Some(gpui::Overflow::Visible);
+            wrapper.style().overflow.y = Some(gpui::Overflow::Visible);
             // Percentage-sized SVGs are laid out larger or smaller than the intrinsic size the
             // raster markup was measured at. Fractions scale the overflow child with the wrapper
             // just as the plain image path does, instead of freezing it at intrinsic px.

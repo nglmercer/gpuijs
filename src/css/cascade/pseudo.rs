@@ -27,6 +27,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         smooth_scroll: c.inherited.smooth_scroll,
         hover: None,
         active: None,
+        active_focus: None,
         focus: None,
         hover_focus: None,
         focus_visible: None,
