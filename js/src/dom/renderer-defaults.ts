@@ -211,7 +211,10 @@ export function createRendererDefaults({
     if (prevented || (msg.key != null && editKeydown({ ...msg, key: msg.key }))) return;
     if ((msg.key === "PageUp" || msg.key === "PageDown") && !msg.ctrlKey && !msg.metaKey && !msg.altKey && !msg.shiftKey) {
       const target = state.focused?.isConnected ? state.focused : body;
-      scrollPage(target, msg.key === "PageDown" ? 1 : -1);
+      // Native range controls already use page keys to step their value.
+      if (target.tag !== "input" || inputTypeOf(target) !== "range") {
+        scrollPage(target, msg.key === "PageDown" ? 1 : -1);
+      }
       return;
     }
     const menuKey = msg.key === "ContextMenu" || (msg.key === "F10" && msg.shiftKey);

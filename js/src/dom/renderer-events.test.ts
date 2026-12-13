@@ -975,6 +975,7 @@ test("page keys scroll the focused scroll container, chain at its ends and respe
   let inner!: HostElement;
   let horizontal!: HostElement;
   let button!: HostElement;
+  let range!: HostElement;
   let cancel = false;
   const { r, sent } = setup(h("div", { ref: (n) => (outer = n) },
     h("div", { ref: (n) => (inner = n) },
@@ -982,7 +983,8 @@ test("page keys scroll the focused scroll container, chain at its ends and respe
         h("button", {
           ref: (n) => (button = n),
           onKeyDown: (event) => { if (cancel) event.preventDefault(); },
-        }, "Focused")))));
+        }, "Focused"),
+        h("input", { type: "range", ref: (n) => (range = n) })))));
   await tick();
   for (const [node, height, max, userScrollY] of [
     [outer, 160, 400, true], [inner, 80, 120, true], [horizontal, 40, 100, false],
@@ -1003,6 +1005,9 @@ test("page keys scroll the focused scroll container, chain at its ends and respe
   await key("PageUp");
   cancel = false;
   await key("PageUp");
+  range.focus({ preventScroll: true });
+  await key("PageUp");
+  await key("PageDown");
   expect(opsOf(sent).filter(isOp("scroll")).map(({ scroll }) => scroll)).toEqual([
     [hostId(inner), 0, 80], [hostId(inner), 0, 120], [hostId(outer), 0, 160], [hostId(inner), 0, 40],
   ]);
