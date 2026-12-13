@@ -240,6 +240,7 @@ export interface LayoutRect {
   layoutFrame?: number;
   scrollMax?: readonly [x: number, y: number];
   scrollBehavior?: "auto" | "smooth";
+  userScrollY?: boolean;
   viewportTransform?: readonly [a: number, b: number, c: number, d: number, tx: number, ty: number];
   scrollAncestors?: readonly (readonly [id: number, left: number, top: number, axes?: ViewportAxes])[];
 }

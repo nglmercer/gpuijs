@@ -663,16 +663,9 @@ impl<'f> Builder<'f> {
         }
     }
 
-    /// CSS distinguishes keywords that map to the same GPUI scrolling mode.
-    pub(super) fn computed_overflow(&self) -> [OverflowKeyword; 2] {
-        let [x, y] = self.overflow_keywords;
-        let compute = |axis, other| match (axis, other) {
-            (_, OverflowKeyword::Visible | OverflowKeyword::Clip) => axis,
-            (OverflowKeyword::Visible, _) => OverflowKeyword::Auto,
-            (OverflowKeyword::Clip, _) => OverflowKeyword::Hidden,
-            _ => axis,
-        };
-        [compute(x, y), compute(y, x)]
+    /// Physical axes before CSS computes one keyword against the other.
+    pub(super) fn overflow_keywords(&self) -> [OverflowKeyword; 2] {
+        self.overflow_keywords
     }
 
     pub fn finish(mut self) -> (StyleRefinement, Disp) {

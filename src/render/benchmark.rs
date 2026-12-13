@@ -187,6 +187,7 @@ impl Root {
         cx: &App,
     ) -> serde_json::Value {
         let describe = |id: u64| {
+            let id = id & !crate::scrollbar::THUMB_HIT;
             let node = self.tree.nodes.get(&id);
             json!({
                 "id": id,

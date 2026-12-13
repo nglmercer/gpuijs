@@ -23,3 +23,17 @@ Example disclosures
 - Automated by Codex, which reproduced the issue and filed this report.
 - Agent-assisted. Codex implemented the fix and a human reviewed it.
 - Manual. No automation or agents were involved.
+
+## Platform support and validation
+
+Windows, Linux, and macOS are the priority desktop targets. Do not merge
+platform-specific changes unless the target has been verified by a maintainer
+or contributor with access to that platform, or by CI running natively on it.
+
+Architecture-specific targets are in scope only when they can be verified on
+real or natively virtualized hardware available to a maintainer, contributor,
+or CI runner. Cross-compilation and packaging are not runtime validation. If
+no maintainer or contributor can verify an architecture such as ARM64, mark
+the corresponding pull request as a draft (or close it when it is not useful)
+and track the missing verification access in an issue until validation is
+possible.

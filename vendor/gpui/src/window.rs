@@ -818,10 +818,13 @@ impl Frame {
         self.hitbox_tags_at(position).next()
     }
 
-    fn hover_target_at(&self, position: Point<Pixels>) -> Option<u64> {
+    fn hover_target_at(&self, position: Point<Pixels>, ignored_tag_flags: u64) -> Option<u64> {
         for hitbox in self.hitboxes.iter().rev() {
             if hitbox_contains(hitbox, position) {
                 if let Some(tag) = hitbox.tag {
+                    if tag & ignored_tag_flags != 0 {
+                        continue;
+                    }
                     return Some(tag);
                 }
                 if hitbox.behavior != HitboxBehavior::Normal {
@@ -3994,7 +3997,8 @@ impl Window {
         self.insert_tagged_hitbox(bounds, behavior, None)
     }
 
-    pub(crate) fn insert_tagged_hitbox(
+    /// Inserts a hitbox with an application-defined tag for pointer target lookup.
+    pub fn insert_tagged_hitbox(
         &mut self,
         bounds: Bounds<Pixels>,
         behavior: HitboxBehavior,
@@ -4038,20 +4042,25 @@ impl Window {
 
     /// The topmost tagged hitbox eligible for hover at the current pointer.
     pub fn hover_target(&self) -> Option<u64> {
-        self.hover_in_frame(&self.rendered_frame)
+        self.hover_target_ignoring(0)
+    }
+
+    /// The hover target as if hitboxes whose tags carry any of these flags were absent.
+    pub fn hover_target_ignoring(&self, tag_flags: u64) -> Option<u64> {
+        self.hover_in_frame(&self.rendered_frame, tag_flags)
     }
 
     /// The hover target in the scene being laid out. Call after the last hitbox is inserted.
     pub fn prepaint_hover_target(&self) -> Option<u64> {
         self.invalidator.debug_assert_prepaint();
-        self.hover_in_frame(&self.next_frame)
+        self.hover_in_frame(&self.next_frame, 0)
     }
 
-    fn hover_in_frame(&self, frame: &Frame) -> Option<u64> {
+    fn hover_in_frame(&self, frame: &Frame, ignored_tag_flags: u64) -> Option<u64> {
         if !self.pointer_inside || !self.contains_hit_test_point(self.mouse_position) {
             return None;
         }
-        frame.hover_target_at(self.mouse_position)
+        frame.hover_target_at(self.mouse_position, ignored_tag_flags)
     }
 
     fn contains_hit_test_point(&self, position: Point<Pixels>) -> bool {

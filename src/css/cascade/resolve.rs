@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::AlignItems;
 use lightningcss::declaration::DeclarationBlock;
-use lightningcss::properties::Property;
+use lightningcss::properties::{Property, PropertyId};
 
 use crate::css::props::{Builder, Ctx, Disp, ScrollBehavior};
 use crate::css::{Entry, value_text};
@@ -11,7 +11,7 @@ use crate::transition::Look;
 
 use super::declarations::resolve;
 use super::variables::custom_value;
-use super::{CascadeKey, Cascaded, Inherited, ParentLayout, Walk, over};
+use super::{CascadeKey, Cascaded, Inherited, ParentLayout, Walk, over, substitute};
 
 impl Walk<'_> {
     pub(super) fn cascade(
@@ -66,9 +66,10 @@ impl Walk<'_> {
                     raw.remove(name);
                     Rc::make_mut(&mut vars).remove(name);
                 }
-                // For an inherited custom property both keywords select the parent's already
-                // computed value; for a non-inherited one there was no inherited value anyway.
-                "inherit" | "unset" => {
+                // For an inherited custom property these keywords select the parent's already
+                // computed value (with no author custom property below `revert`); for a
+                // non-inherited one there was no inherited value anyway.
+                "inherit" | "unset" | "revert" => {
                     raw.remove(name);
                 }
                 _ => {
@@ -104,6 +105,43 @@ impl Walk<'_> {
                 .map(String::as_str)
                 .or_else(|| self.sheet.registered.get(name)?.initial.as_deref())
         };
+
+        // SVG needs the author/UA boundary: an explicit `visible` overrides the SVG viewport's
+        // UA clipping, while `revert` rolls the property back to it. Other CSS-wide keywords are
+        // author declarations (`initial` and `unset` are visible for non-inherited overflow), so
+        // only a rollback clears these axis flags in cascade order.
+        let mut overflow_axes = [None, None];
+        let mut overflow_inherit = [false, false];
+        for (_, d) in &decls {
+            let axes = match d {
+                Property::All(_) | Property::Overflow(_) => Some([true, true]),
+                Property::OverflowX(_) => Some([true, false]),
+                Property::OverflowY(_) => Some([false, true]),
+                Property::Unparsed(unparsed) => match unparsed.property_id {
+                    PropertyId::All | PropertyId::Overflow => Some([true, true]),
+                    PropertyId::OverflowX => Some([true, false]),
+                    PropertyId::OverflowY => Some([false, true]),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(axes) = axes else { continue };
+            let value = substitute(&value_text(d), &lookup, 0);
+            let rollback = value
+                .as_deref()
+                .is_some_and(|text| text.trim().eq_ignore_ascii_case("revert"));
+            let inherit = !rollback
+                && value
+                    .as_deref()
+                    .is_some_and(|text| text.trim().eq_ignore_ascii_case("inherit"));
+            for axis in 0..2 {
+                if axes[axis] {
+                    overflow_axes[axis] = Some(!rollback);
+                    overflow_inherit[axis] = inherit;
+                }
+            }
+        }
+        let overflow_declared = overflow_axes == [Some(true); 2];
 
         let resolved = resolve(decls.iter().map(|(_, d)| *d), &lookup, parent.backdrop);
 
@@ -194,7 +232,13 @@ impl Walk<'_> {
             }
             (url, place)
         });
-        let overflow = b.computed_overflow();
+        let overflow_cascade = super::OverflowCascade {
+            axes: b.overflow_keywords(),
+            inherit: overflow_inherit,
+            declared: overflow_declared,
+            reverted: overflow_axes.contains(&Some(false)),
+        };
+        let overflow = overflow_cascade.resolve(parent.overflow);
         let smooth_scroll = match b.scroll_behavior {
             ScrollBehavior::Auto => false,
             ScrollBehavior::Smooth => true,
@@ -267,6 +311,7 @@ impl Walk<'_> {
         }
         Cascaded {
             overflow,
+            overflow_cascade,
             fixed,
             sticky,
             field_grows,
@@ -289,6 +334,7 @@ impl Walk<'_> {
                 scrollbar_width: ctx.scrollbar_width,
                 scrollbar_color: ctx.scrollbar_color,
                 smooth_scroll,
+                overflow,
                 color_scheme: ctx.color_scheme,
                 selection: parent.selection,
                 rtl: ctx.rtl,

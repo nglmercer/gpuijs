@@ -4,7 +4,8 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, Div, IntoElement, LayoutId,
+    AbsoluteLength, AnyElement, App, Bounds, DefiniteLength, DispatchPhase, Div, HitboxBehavior,
+    IntoElement, LayoutId, MouseButton, MouseDownEvent,
     ParentElement, Pixels, ScrollHandle, Stateful, StyleRefinement, Styled, WeakEntity, Window, canvas, div,
     point, px, size,
 };
@@ -294,8 +295,8 @@ impl Root {
     /// container's scroll offset like any child, so the offset is subtracted back out: the
     /// thumb belongs to the container's frame and stays at its edge while content moves under
     /// it. Sizes and ranges come from the `ScrollHandle` gpui updates in the container's own
-    /// prepaint, which runs before its children's. No hitbox: wheel scrolling over the thumb
-    /// scrolls the container as before.
+    /// prepaint, which runs before its children's. Thumb hitboxes accept a drag and let wheel
+    /// events pass through to the scroll container.
     ///
     /// The canvas is laid out 0x0 at the padding-box corner, not full-size: gpui measures a
     /// scroll container's content from its direct children's layout bounds and adds the
@@ -342,6 +343,10 @@ impl Root {
             thumb_radius: ws.and_then(|s| s.thumb_radius),
             track: ws.and_then(|s| s.track).or(track_color),
         };
+        let drag_handle = handle.clone();
+        let root = self.this.clone();
+        let interactive = !c.no_pointer;
+        let tag = id | scrollbar::THUMB_HIT;
         let paint = canvas(
             move |bounds, layout, window, _| {
                 let offset = handle.offset();
@@ -362,16 +367,42 @@ impl Root {
                     None => view,
                 };
                 let max = handle.max_offset();
-                scrollbar::bars(
+                let bars = scrollbar::bars(
                     origin,
                     frame,
                     (f32::from(max.width), f32::from(max.height)),
                     (-f32::from(offset.x), -f32::from(offset.y)),
                     scroll,
                     &style,
-                )
+                );
+                let thumbs = bars.iter().filter_map(|bar| {
+                    let thumb = bar.thumb.filter(|_| interactive)?;
+                    let hit = window.insert_tagged_hitbox(
+                        bar.bounds, HitboxBehavior::BlockMouseExceptScroll, Some(tag),
+                    );
+                    Some((thumb, hit))
+                }).collect::<Vec<_>>();
+                (bars, thumbs)
             },
-            |_, bars, window, _| scrollbar::paint(&bars, window),
+            move |_, (bars, thumbs), window, _| {
+                scrollbar::paint(&bars, window);
+                for (thumb, hit) in thumbs {
+                    let handle = drag_handle.clone();
+                    let root = root.clone();
+                    window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && e.button == MouseButton::Left
+                            && hit.is_hovered(window) && window.hover_target() == Some(tag)
+                        {
+                            let drag = thumb.start(handle.clone(), e.position, window);
+                            let _ = root.update(cx, |root, _| {
+                                root.smooth_scrolls.remove(&id);
+                                root.reported.scrollbar_drag.replace(Some(drag));
+                            });
+                            cx.stop_propagation();
+                        }
+                    });
+                }
+            },
         );
         el.child(paint.absolute().top_0().left_0().size_0())
     }
@@ -868,6 +899,7 @@ impl Root {
         // IntersectionObserver clips targets by ancestors whose overflow isn't visible.
         let clips = |value: Option<gpui::Overflow>| value.is_some_and(|v| v != gpui::Overflow::Visible);
         let overflow = [clips(shown.overflow.x), clips(shown.overflow.y)];
+        let user_scroll_y = shown.overflow.y == Some(gpui::Overflow::Scroll);
         let scroll_behavior = if c.smooth_scroll { "smooth" } else { "auto" };
         Some(move |layout: BoxLayout, window: &Window| {
             let BoxLayout {
@@ -905,6 +937,7 @@ impl Root {
                 let max = handle.max_offset();
                 rect["scrollMax"] = json!([f32::from(max.width), f32::from(max.height)]);
                 rect["scrollBehavior"] = json!(scroll_behavior);
+                rect["userScrollY"] = json!(user_scroll_y);
             }
             if let Some((width, height)) = device_content_size {
                 rect["deviceContentWidth"] = json!(width);

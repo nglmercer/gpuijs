@@ -760,6 +760,9 @@ export const app = Object.assign(new EventEmitter(), {
       cwd: process.cwd(),
       window: 0,
     });
+    if (process.platform === "linux" && typeof result?.error === "string") {
+      throw new Error(result.error);
+    }
     return result?.ok === true;
   },
   quit: () => sendApp("quit"),
@@ -836,7 +839,7 @@ export const app = Object.assign(new EventEmitter(), {
 // the host's startup argv (a desktop launch — or `gpuijs dev <app> <url>` —
 // puts the URL in this process's argv; the host forwards it), and `open-url`
 // host events (macOS LaunchServices, via gpui's `on_open_urls`).
-// With `app.requestSingleInstanceLock`, a second Windows launch forwards its
+// With `app.requestSingleInstanceLock`, a second Windows or Linux launch forwards its
 // argv through the first instance as `second-instance`; URL-looking arguments
 // also flow through the same queued `open-url` delivery below.
 // URLs arriving before any `open-url` listener exists are queued and flushed

@@ -496,7 +496,7 @@ fn box_shadow_none_overrides_an_earlier_shadow() {
         .b:hover { background-image: none; box-shadow: none }";
     let c = inner(css, "b");
     assert_eq!(c.base.box_shadow.as_ref().map(Vec::len), Some(1));
-    let hover = c.hover.as_deref().expect("a hover style");
+    let hover = &c.hover.as_deref().expect("a hover style").style;
     assert_eq!(hover.box_shadow, Some(vec![]));
 }
 
