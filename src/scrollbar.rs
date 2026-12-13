@@ -22,7 +22,10 @@
 //! always visible while the content overflows: thin, translucent, and on top of the content's
 //! edge, which is how overlay scrollbars are meant to sit.
 
-use gpui::{Bounds, Corners, Hsla, Pixels, Window, fill, point, px, size};
+use gpui::{
+    Bounds, Corners, Hsla, Pixels, Point, ScrollHandle, TransformationMatrix, Window, fill, point,
+    px, size,
+};
 
 use crate::css::props::ScrollbarWidth;
 
@@ -51,8 +54,10 @@ pub fn default_thumb(used_dark: bool) -> Hsla {
 
 /// How far the thumb sits in from the container's edge, so it doesn't hug the border.
 const EDGE_INSET: f32 = 2.0;
-/// The shortest thumb, in px, however much content there is to scroll.
+/// The shortest thumb when the track can also leave enough room to drag.
 const MIN_THUMB: f32 = 24.0;
+/// Reserve this much travel on long tracks, or half of a short track.
+const MIN_THUMB_TRAVEL: f32 = 8.0;
 
 /// The thumb's thickness for a `scrollbar-width` value: `thin` is a slim overlay thumb,
 /// `auto` (the initial value) a classic-width one, still painted as an overlay.
@@ -71,9 +76,10 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
     if !(track > 0.0 && visible > 0.0 && max_offset > 0.0) {
         return None;
     }
+    let max_len = track - MIN_THUMB_TRAVEL.min(track / 2.0);
     let len = (track * visible / (visible + max_offset))
-        .max(MIN_THUMB.min(track))
-        .min(track);
+        .max(MIN_THUMB)
+        .min(max_len);
     let offset = if offset.is_finite() {
         offset.clamp(0.0, max_offset)
     } else {
@@ -82,8 +88,62 @@ pub fn thumb(track: f32, visible: f32, max_offset: f32, offset: f32) -> Option<(
     Some((offset / max_offset * (track - len), len))
 }
 
-/// One painted piece: its bounds, color, and corner radius in px.
-pub type Bar = (Bounds<Pixels>, Hsla, f32);
+/// A flag on the DOM owner's hitbox tag for a native scrollbar thumb. Generated CSS boxes
+/// reserve bits 60-62, so use the top bit.
+pub const THUMB_HIT: u64 = 1 << 63;
+
+/// One painted piece, with a scroll mapping for draggable thumbs.
+pub struct Bar {
+    pub bounds: Bounds<Pixels>,
+    color: Hsla,
+    radius: f32,
+    pub thumb: Option<Thumb>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Thumb {
+    vertical: bool,
+    scroll_per_pixel: f32,
+}
+
+impl Thumb {
+    fn new(vertical: bool, max: f32, travel: f32) -> Option<Self> {
+        (travel > 0.0).then(|| Self { vertical, scroll_per_pixel: max / travel })
+    }
+
+    pub fn start(self, handle: ScrollHandle, position: Point<Pixels>, window: &Window) -> Drag {
+        let inverse = window.inverse_transform_at(position);
+        let start = inverse.map_or(position, |matrix| matrix.apply(position));
+        let offset = handle.offset();
+        Drag { thumb: self, handle, inverse, start, offset }
+    }
+}
+
+pub struct Drag {
+    thumb: Thumb,
+    handle: ScrollHandle,
+    inverse: Option<TransformationMatrix>,
+    start: Point<Pixels>,
+    offset: Point<Pixels>,
+}
+
+impl Drag {
+    /// Apply the drag and report whether the content moved.
+    pub fn update(&self, position: Point<Pixels>) -> bool {
+        let position = self.inverse.map_or(position, |matrix| matrix.apply(position));
+        let delta = (position - self.start) * self.thumb.scroll_per_pixel;
+        let mut offset = self.handle.offset();
+        let before = offset;
+        let max = self.handle.max_offset();
+        if self.thumb.vertical {
+            offset.y = (self.offset.y - delta.y).clamp(-max.height, px(0.0));
+        } else {
+            offset.x = (self.offset.x - delta.x).clamp(-max.width, px(0.0));
+        }
+        self.handle.set_offset(offset);
+        offset != before
+    }
+}
 
 /// The padding-box size inside a border box of `size`, `border` being its resolved widths
 /// (top, right, bottom, left): the frame the bars are painted in (see the module doc on why
@@ -135,13 +195,10 @@ pub fn bars(
     let corner_v = if vertical && horizontal { th + EDGE_INSET } else { 0.0 };
     let corner_h = if vertical && horizontal { tv + EDGE_INSET } else { 0.0 };
     let mut painted = Vec::new();
-    let bar = |x: f32, y: f32, bw: f32, bh: f32, color: Hsla, radius: f32, painted: &mut Vec<Bar>| {
+    let mut bar = |x: f32, y: f32, bw: f32, bh: f32, color, radius, thumb| {
         if bw > 0.0 && bh > 0.0 {
-            painted.push((
-                Bounds::new(point(px(origin.0 + x), px(origin.1 + y)), size(px(bw), px(bh))),
-                color,
-                radius,
-            ));
+            let bounds = Bounds::new(point(px(origin.0 + x), px(origin.1 + y)), size(px(bw), px(bh)));
+            painted.push(Bar { bounds, color, radius, thumb });
         }
     };
     // Reserving the corner can leave a track with nothing in it (a panel barely taller than
@@ -149,23 +206,25 @@ pub fn bars(
     if vertical && let Some((pos, len)) = thumb(h - corner_v, h, max_offset.1, offset.1) {
         let x = w - EDGE_INSET - tv;
         if let Some(track) = style.track {
-            bar(x, 0.0, tv, h - corner_v, track, 0.0, &mut painted);
+            bar(x, 0.0, tv, h - corner_v, track, 0.0, None);
         }
-        bar(x, pos, tv, len, style.thumb, style.thumb_radius.unwrap_or(tv / 2.0), &mut painted);
+        let thumb = Thumb::new(true, max_offset.1, h - corner_v - len);
+        bar(x, pos, tv, len, style.thumb, style.thumb_radius.unwrap_or(tv / 2.0), thumb);
     }
     if horizontal && let Some((pos, len)) = thumb(w - corner_h, w, max_offset.0, offset.0) {
         let y = h - EDGE_INSET - th;
         if let Some(track) = style.track {
-            bar(0.0, y, w - corner_h, th, track, 0.0, &mut painted);
+            bar(0.0, y, w - corner_h, th, track, 0.0, None);
         }
-        bar(pos, y, len, th, style.thumb, style.thumb_radius.unwrap_or(th / 2.0), &mut painted);
+        let thumb = Thumb::new(false, max_offset.0, w - corner_h - len);
+        bar(pos, y, len, th, style.thumb, style.thumb_radius.unwrap_or(th / 2.0), thumb);
     }
     painted
 }
 
 /// Paints `bars` (see `bars`) as filled, rounded quads.
 pub fn paint(bars: &[Bar], window: &mut Window) {
-    for &(bounds, color, radius) in bars {
+    for &Bar { bounds, color, radius, .. } in bars {
         let quad = fill(bounds, color);
         window.paint_quad(if radius > 0.0 {
             quad.corner_radii(Corners::all(px(radius)))
@@ -192,6 +251,22 @@ mod tests {
     }
 
     #[test]
+    fn thumb_hit_does_not_overlap_generated_css_ids() {
+        use crate::css::{
+            Pseudo,
+            cascade::{PSEUDO_TEXT, pseudo_id},
+        };
+
+        for id in [1, 42, 1 << 40] {
+            for kind in [Pseudo::Before, Pseudo::After] {
+                let pseudo = pseudo_id(id, kind);
+                assert_eq!(pseudo & THUMB_HIT, 0);
+                assert_eq!((pseudo | PSEUDO_TEXT) & THUMB_HIT, 0);
+            }
+        }
+    }
+
+    #[test]
     fn thumb_size_and_position_are_proportional() {
         // Half the content visible: thumb half the track, at the ends at both extremes.
         assert_eq!(thumb(200.0, 200.0, 200.0, 0.0), Some((0.0, 100.0)));
@@ -206,8 +281,9 @@ mod tests {
         // Tons of content: the raw thumb would be under 2px; the minimum keeps it grabbable.
         // (200 * 10 / 10010 = 0.19…, clamped to MIN_THUMB.)
         assert_eq!(thumb(200.0, 10.0, 10_000.0, 0.0), Some((0.0, MIN_THUMB)));
-        // A track shorter than the minimum gets a full-track thumb.
-        assert_eq!(thumb(16.0, 8.0, 800.0, 800.0), Some((0.0, 16.0)));
+        // Short tracks still leave travel for the thumb to reach both ends.
+        assert_eq!(thumb(16.0, 8.0, 800.0, 0.0), Some((0.0, 8.0)));
+        assert_eq!(thumb(16.0, 8.0, 800.0, 800.0), Some((8.0, 8.0)));
         // Offsets past either end clamp to the ends.
         assert_eq!(thumb(200.0, 200.0, 200.0, 999.0), Some((100.0, 100.0)));
         assert_eq!(thumb(200.0, 200.0, 200.0, -50.0), Some((0.0, 100.0)));
@@ -216,7 +292,7 @@ mod tests {
 
     fn rects(list: &[Bar]) -> Vec<(f32, f32, f32, f32, f32)> {
         list.iter()
-            .map(|(b, _, r)| {
+            .map(|Bar { bounds: b, radius: r, .. }| {
                 (
                     f32::from(b.origin.x),
                     f32::from(b.origin.y),
@@ -258,8 +334,8 @@ mod tests {
                 (0.0, 192.0, 96.0, 6.0, 3.0),    // horizontal thumb
             ]
         );
-        assert_eq!(list[0].1, track);
-        assert_eq!(list[1].1, DEFAULT_THUMB);
+        assert_eq!(list[0].color, track);
+        assert_eq!(list[1].color, DEFAULT_THUMB);
         // No track color: thumbs only.
         let list = bars((0.0, 0.0), (200.0, 200.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
         assert_eq!(rects(&list).len(), 2);
@@ -279,9 +355,10 @@ mod tests {
         // Symmetrically for height.
         let list = bars((0.0, 0.0), (100.0, 4.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
         assert_eq!(rects(&list), vec![(0.0, 0.0, 32.0, 2.0, 1.0)]);
-        // 20px square, 6px thumbs: the shortened 12px tracks are all thumb (under the minimum).
+        // 20px square, 6px thumbs: the shortened 12px tracks reserve half for travel.
         let list = bars((0.0, 0.0), (20.0, 20.0), (200.0, 200.0), (0.0, 0.0), (true, true), &stl(6.0, None));
-        assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 12.0, 3.0), (0.0, 12.0, 12.0, 6.0, 3.0)]);
+        assert_eq!(rects(&list), vec![(12.0, 0.0, 6.0, 6.0, 3.0), (0.0, 12.0, 6.0, 6.0, 3.0)]);
+        assert!(list.iter().all(|bar| bar.thumb.is_some()));
         // Every small frame in both axes: bars, if any, lie inside the frame.
         for w in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {
             for h in [0.0, 1.0, 2.0, 4.0, 7.0, 8.0, 20.0, 200.0] {

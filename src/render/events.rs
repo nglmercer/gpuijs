@@ -147,6 +147,7 @@ fn present_after<E: gpui::MouseEvent>(window: &mut Window, bridge: &Bridge) {
 /// Per-press flags: whether this mouse event already went to JS (see `Root::boxed`).
 #[derive(Default)]
 pub(super) struct Reported {
+    pub(super) scrollbar_drag: RefCell<Option<crate::scrollbar::Drag>>,
     pub(super) down: Cell<bool>,
     pub(super) up: Cell<bool>,
     pub(super) click: Cell<bool>,
@@ -380,7 +381,10 @@ impl Root {
                 if reported.wheel_seq.get() > 0 {
                     init["seq"] = json!(reported.wheel_seq.get());
                 }
-                bridge.event(id, "wheel", with_hit(init, pointer_target(window)));
+                let target = window
+                    .hover_target_ignoring(crate::scrollbar::THUMB_HIT)
+                    .map(|tag| tag & (PSEUDO_TEXT - 1));
+                bridge.event(id, "wheel", with_hit(init, target));
             });
         }
         el
@@ -498,6 +502,7 @@ impl Root {
         let css_hover = self.has_css_hover();
         let (wheel_pending_cap, scrolls_cap) = (self.wheel_pending.clone(), self.scrolls.clone());
         let (bridge_up, bridge_move) = (self.bridge.clone(), self.bridge.clone());
+        let (drag_move, drag_up) = (self.this.clone(), self.this.clone());
         let bridge_present = self.bridge.clone();
         // `document`'s view of the mouse: window-level listeners, so boxes that block the pointer
         // (overlays) can't hide events from it. Registered first, they see every event first in
@@ -519,6 +524,13 @@ impl Root {
                 }
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
+                        if e.button == MouseButton::Left {
+                            down.scrollbar_drag.take();
+                            if window.hover_target().is_some_and(|tag| tag & crate::scrollbar::THUMB_HIT != 0) {
+                                down.down_target.set(None);
+                                return;
+                            }
+                        }
                         if !down.pointer_focus.get() {
                             let _ = this.update(cx, |root, cx| root.set_pointer_focus(true, cx));
                         }
@@ -590,6 +602,13 @@ impl Root {
                 let bridge = bridge_up;
                 window.on_mouse_event(move |e: &MouseUpEvent, phase, window, cx| {
                     if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    if e.button == MouseButton::Left && let Some(drag) = up.scrollbar_drag.take() {
+                        if drag.update(e.position) {
+                            let _ = drag_up.update(cx, |_, cx| cx.notify());
+                        }
+                        cx.stop_propagation();
                         return;
                     }
                     let hit = pointer_target(window);
@@ -665,6 +684,17 @@ impl Root {
                     match phase {
                         // Save the native hit before any element reports this move.
                         DispatchPhase::Capture => {
+                            if e.pressed_button == Some(MouseButton::Left) {
+                                if let Some(drag) = moved.scrollbar_drag.borrow().as_ref() {
+                                    if drag.update(e.position) {
+                                        let _ = drag_move.update(cx, |_, cx| cx.notify());
+                                    }
+                                    cx.stop_propagation();
+                                    return;
+                                }
+                            } else {
+                                moved.scrollbar_drag.take();
+                            }
                             // A menu or another window may have received the release.
                             if let Some(held) = e.pressed_button {
                                 moved.buttons.set(moved.buttons.get() | BUTTON_MASKS[dom_button(held)]);
