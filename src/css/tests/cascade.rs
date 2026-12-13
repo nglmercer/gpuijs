@@ -122,7 +122,8 @@ fn inline_style_vs_important() {
 fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
     assert!(!inner("", "x").overflow_declared);
     assert!(inner(".x { overflow: visible }", "x").overflow_declared);
-    assert!(inner(".x { overflow-x: hidden }", "x").overflow_declared);
+    assert!(!inner(".x { overflow-x: hidden }", "x").overflow_declared);
+    assert!(inner(".x { overflow-x: hidden; overflow-y: hidden }", "x").overflow_declared);
     let c = styles("", "", "x", Some("overflow: visible"), WIDE)
         .remove(&3)
         .unwrap();
@@ -142,6 +143,7 @@ fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
     assert!(inner(".x { overflow: initial }", "x").overflow_declared);
     assert!(inner(".x { overflow: revert; all: initial }", "x").overflow_declared);
     assert!(!inner(".x { all: initial; overflow: revert }", "x").overflow_declared);
+    assert!(!inner(".x { all: initial; overflow-x: revert }", "x").overflow_declared);
 }
 
 #[test]

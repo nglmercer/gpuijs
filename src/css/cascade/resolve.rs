@@ -125,7 +125,9 @@ impl Walk<'_> {
                 _ => None,
             };
             let Some(axes) = axes else { continue };
-            let rollback = substitute(&value_text(d), &lookup, 0)
+            let value = substitute(&value_text(d), &lookup, 0);
+            let rollback = value
+                .as_deref()
                 .is_some_and(|text| text.trim().eq_ignore_ascii_case("revert"));
             for axis in 0..2 {
                 if axes[axis] {
@@ -133,7 +135,7 @@ impl Walk<'_> {
                 }
             }
         }
-        let overflow_declared = overflow_axes.iter().any(|declared| *declared);
+        let overflow_declared = overflow_axes.iter().all(|declared| *declared);
 
         let resolved = resolve(decls.iter().map(|(_, d)| *d), &lookup, parent.backdrop);
 

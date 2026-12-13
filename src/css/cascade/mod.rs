@@ -68,8 +68,8 @@ pub struct WebkitScrollbar {
 pub struct Computed {
     pub disp: Disp,
     pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
-    /// Whether the cascade contained any overflow declaration (needed for SVG, whose UA default
-    /// is hidden even though CSS's initial value is visible).
+    /// Whether the cascade leaves both overflow axes under author declarations (needed for SVG,
+    /// whose UA default is hidden even though CSS's initial value is visible).
     pub overflow_declared: bool,
     pub smooth_scroll: bool,
     pub zoom: f32,
