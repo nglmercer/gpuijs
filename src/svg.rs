@@ -82,6 +82,87 @@ pub struct OverflowViewport {
     pub offset: (f32, f32),
 }
 
+fn family_exists(db: &usvg::fontdb::Database, name: &str) -> bool {
+    db.faces()
+        .any(|face| face.families.iter().any(|family| family.0 == name))
+}
+
+fn fallback_family(db: &usvg::fontdb::Database, candidates: &[&str]) -> Option<String> {
+    candidates
+        .iter()
+        .copied()
+        .find(|name| family_exists(db, name))
+        .map(str::to_owned)
+        .or_else(|| db.faces().next()?.families.first().map(|family| family.0.clone()))
+}
+
+/// fontdb starts with Windows font names for generic families, and fontconfig aliases can
+/// prefer a family that is not installed. Point each generic family at an installed font before
+/// usvg tries to measure text.
+fn configure_generic_families(db: &mut usvg::fontdb::Database) {
+    if let Some(family) = fallback_family(
+        db,
+        &[
+            "Times New Roman",
+            "Times",
+            "Georgia",
+            "Liberation Serif",
+            "DejaVu Serif",
+            "Noto Serif",
+            "Nimbus Roman",
+            "FreeSerif",
+        ],
+    ) {
+        db.set_serif_family(family);
+    }
+    if let Some(family) = fallback_family(
+        db,
+        &[
+            "Arial",
+            "Helvetica",
+            "Segoe UI",
+            "Liberation Sans",
+            "DejaVu Sans",
+            "Noto Sans",
+            "Ubuntu",
+            "FreeSans",
+        ],
+    ) {
+        db.set_sans_serif_family(family);
+    }
+    if let Some(family) = fallback_family(
+        db,
+        &[
+            "Comic Sans MS",
+            "Apple Chancery",
+            "URW Chancery L",
+            "DejaVu Sans",
+        ],
+    ) {
+        db.set_cursive_family(family);
+    }
+    if let Some(family) = fallback_family(db, &["Impact", "Papyrus", "Copperplate", "DejaVu Sans"])
+    {
+        db.set_fantasy_family(family);
+    }
+    if let Some(family) = fallback_family(
+        db,
+        &[
+            "Courier New",
+            "Courier",
+            "Consolas",
+            "Menlo",
+            "Liberation Mono",
+            "DejaVu Sans Mono",
+            "Noto Sans Mono",
+            "Ubuntu Mono",
+            "FreeMono",
+        ],
+    ) {
+        db.set_monospace_family(family);
+    }
+}
+
 /// The system font database overflow measurement shares with every expanded SVG, loaded once.
 /// Rasterization loads gpui's database separately; keeping this one off the UI thread matters
 /// because scanning system fonts takes hundreds of milliseconds.
@@ -89,6 +170,7 @@ fn font_db() -> Arc<usvg::fontdb::Database> {
     static FONT_DB: LazyLock<Arc<usvg::fontdb::Database>> = LazyLock::new(|| {
         let mut db = usvg::fontdb::Database::new();
         db.load_system_fonts();
+        configure_generic_families(&mut db);
         Arc::new(db)
     });
     FONT_DB.clone()
