@@ -15,7 +15,6 @@ use gpui::{
     AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, TextStyleRefinement, black, white,
 };
 use lightningcss::declaration::DeclarationBlock;
-use lightningcss::properties::{Property, PropertyId};
 use pseudo::generated;
 
 use crate::css::props::{
@@ -216,6 +215,7 @@ impl ParentLayout {
 #[derive(Clone)]
 struct Cascaded {
     overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
+    overflow_declared: bool,
     fixed: bool,
     sticky: bool,
     field_grows: bool,
@@ -865,28 +865,6 @@ impl Walk<'_> {
         });
 
         let dimensions = presentational::ImageDimensions::from_node(node);
-        let overflow_declared = {
-            let is_overflow = |p: &Property<'static>| {
-                matches!(
-                    p,
-                    Property::Overflow(_) | Property::OverflowX(_) | Property::OverflowY(_)
-                ) || matches!(
-                    p,
-                    Property::Unparsed(unparsed)
-                        if matches!(
-                            unparsed.property_id,
-                            PropertyId::Overflow | PropertyId::OverflowX | PropertyId::OverflowY
-                        )
-                )
-            };
-            base.iter().any(|e| {
-                let rule = &self.sheet.rules[e.rule];
-                rule.decls.iter().any(&is_overflow) || rule.important.iter().any(&is_overflow)
-            }) || inline.as_deref().is_some_and(|block| {
-                block.declarations.iter().any(&is_overflow)
-                    || block.important_declarations.iter().any(&is_overflow)
-            })
-        };
         let cascade = |entries: &[&Entry]| {
             let mut values = self.memo_cascade(entries, &inline, parent);
             if let Some(dimensions) = &dimensions {
@@ -898,6 +876,7 @@ impl Walk<'_> {
             mut style,
             disp,
             overflow,
+            overflow_declared,
             mut inherited,
             fit_block,
             float,

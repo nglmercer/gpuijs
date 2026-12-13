@@ -3,7 +3,7 @@ use std::rc::Rc;
 
 use gpui::AlignItems;
 use lightningcss::declaration::DeclarationBlock;
-use lightningcss::properties::Property;
+use lightningcss::properties::{Property, PropertyId};
 
 use crate::css::props::{Builder, Ctx, Disp, ScrollBehavior};
 use crate::css::{Entry, value_text};
@@ -11,7 +11,7 @@ use crate::transition::Look;
 
 use super::declarations::resolve;
 use super::variables::custom_value;
-use super::{CascadeKey, Cascaded, Inherited, ParentLayout, Walk, over};
+use super::{CascadeKey, Cascaded, Inherited, ParentLayout, Walk, over, substitute};
 
 impl Walk<'_> {
     pub(super) fn cascade(
@@ -104,6 +104,35 @@ impl Walk<'_> {
                 .map(String::as_str)
                 .or_else(|| self.sheet.registered.get(name)?.initial.as_deref())
         };
+
+        // SVG needs the author/UA boundary: an explicit `visible` overrides the SVG viewport's
+        // UA clipping, while `revert` rolls the property back to it. Other CSS-wide keywords are
+        // author declarations (`initial` and `unset` are visible for non-inherited overflow), so
+        // only a rollback clears these axis flags in cascade order.
+        let mut overflow_axes = [false, false];
+        for (_, d) in &decls {
+            let axes = match d {
+                Property::Overflow(_) => Some([true, true]),
+                Property::OverflowX(_) => Some([true, false]),
+                Property::OverflowY(_) => Some([false, true]),
+                Property::Unparsed(unparsed) => match unparsed.property_id {
+                    PropertyId::Overflow => Some([true, true]),
+                    PropertyId::OverflowX => Some([true, false]),
+                    PropertyId::OverflowY => Some([false, true]),
+                    _ => None,
+                },
+                _ => None,
+            };
+            let Some(axes) = axes else { continue };
+            let rollback = substitute(&value_text(d), &lookup, 0)
+                .is_some_and(|text| text.trim().eq_ignore_ascii_case("revert"));
+            for axis in 0..2 {
+                if axes[axis] {
+                    overflow_axes[axis] = !rollback;
+                }
+            }
+        }
+        let overflow_declared = overflow_axes.iter().any(|declared| *declared);
 
         let resolved = resolve(decls.iter().map(|(_, d)| *d), &lookup, parent.backdrop);
 
@@ -267,6 +296,7 @@ impl Walk<'_> {
         }
         Cascaded {
             overflow,
+            overflow_declared,
             fixed,
             sticky,
             field_grows,
