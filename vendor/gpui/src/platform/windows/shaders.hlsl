@@ -1202,9 +1202,19 @@ struct GroupSprite {
     float4 offset;
     float4 mask_origin_size;
     float4 mask_radii;
+    float4 clip_kind;
+    float4 clip_center;
+    float4 clip_radii;
+    float4 polygon[32];
+    float4 mask_bounds;
+    float4 mask_dir;
+    float4 mask_stops[8];
+    float4 mask_positions[8];
+    float4 viewport_size;
 };
 
 StructuredBuffer<GroupSprite> group_sprites: register(t1);
+Texture2D<float4> t_dst: register(t2);
 
 struct GroupSpriteVertexOutput {
     float4 position: SV_Position;
@@ -1227,6 +1237,185 @@ GroupSpriteVertexOutput group_sprite_vertex(uint vertex_id: SV_VertexID) {
     output.position = to_device_position_transformed(unit_vertex, viewport, sprite.transformation);
     output.texture_coords = unit_vertex;
     return output;
+}
+
+float group_lum(float3 c) {
+    return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b;
+}
+
+float3 group_clip_color(float3 c_in) {
+    float3 c = c_in;
+    float l = group_lum(c);
+    float n = min(c.r, min(c.g, c.b));
+    float x = max(c.r, max(c.g, c.b));
+    if (n < 0.0) {
+        c = l + (c - l) * (l / (l - n));
+    }
+    if (x > 1.0) {
+        c = l + (c - l) * ((1.0 - l) / (x - l));
+    }
+    return c;
+}
+
+float3 group_set_lum(float3 c_in, float l) {
+    return group_clip_color(c_in + float3(l - group_lum(c_in), l - group_lum(c_in), l - group_lum(c_in)));
+}
+
+float3 group_set_sat(float3 c_in, float s) {
+    float mx = max(c_in.r, max(c_in.g, c_in.b));
+    float mn = min(c_in.r, min(c_in.g, c_in.b));
+    if (mx <= mn) {
+        return float3(0.0, 0.0, 0.0);
+    }
+    float mid = ((c_in.r + c_in.g + c_in.b) - mx - mn) * s / (mx - mn);
+    float3 c = float3(0.0, 0.0, 0.0);
+    c.r = c_in.r >= mx ? s : (c_in.r <= mn ? 0.0 : mid);
+    c.g = c_in.g >= mx ? s : (c_in.g <= mn ? 0.0 : mid);
+    c.b = c_in.b >= mx ? s : (c_in.b <= mn ? 0.0 : mid);
+    return c;
+}
+
+float group_blend_channel(uint mode, float cb, float cs) {
+    if (mode == 1u) return cb * cs;
+    if (mode == 2u) return 1.0 - (1.0 - cb) * (1.0 - cs);
+    if (mode == 3u) return cb <= 0.5 ? 2.0 * cb * cs : 1.0 - 2.0 * (1.0 - cb) * (1.0 - cs);
+    if (mode == 4u) return min(cb, cs);
+    if (mode == 5u) return max(cb, cs);
+    if (mode == 6u) return cs >= 1.0 ? 1.0 : min(1.0, cb / max(1.0 - cs, 1e-6));
+    if (mode == 7u) return cb <= 0.0 ? 0.0 : 1.0 - min(1.0, (1.0 - cb) / max(cs, 1e-6));
+    if (mode == 8u) return cs <= 0.5 ? 2.0 * cs * cb : 1.0 - 2.0 * (1.0 - cs) * (1.0 - cb);
+    if (mode == 9u) {
+        if (cs <= 0.5) {
+            return cb - (1.0 - 2.0 * cs) * cb * (1.0 - cb);
+        }
+        float d = cb <= 0.25 ? ((16.0 * cb - 12.0) * cb + 4.0) * cb : sqrt(cb);
+        return cb + (2.0 * cs - 1.0) * (d - cb);
+    }
+    if (mode == 10u) return abs(cb - cs);
+    return cb + cs - 2.0 * cb * cs;
+}
+
+float3 group_blend_color(uint mode, float3 cb, float3 cs) {
+    if (mode == 12u) {
+        return group_set_lum(group_set_sat(cs, max(cb.r, max(cb.g, cb.b)) - min(cb.r, min(cb.g, cb.b))), group_lum(cb));
+    }
+    if (mode == 13u) {
+        return group_set_lum(group_set_sat(cb, max(cs.r, max(cs.g, cs.b)) - min(cs.r, min(cs.g, cs.b))), group_lum(cb));
+    }
+    if (mode == 14u) {
+        return group_set_lum(cs, group_lum(cb));
+    }
+    if (mode == 15u) {
+        return group_set_lum(cb, group_lum(cs));
+    }
+    return float3(
+        group_blend_channel(mode, cb.r, cs.r),
+        group_blend_channel(mode, cb.g, cs.g),
+        group_blend_channel(mode, cb.b, cs.b)
+    );
+}
+
+// Coverage (0..1, antialiased) of the group's clip-path shape at `position`, in the
+// group's own pre-transform pixels.
+float group_clip_coverage(float2 position) {
+    GroupSprite sprite = group_sprites[0];
+    uint kind = uint(sprite.clip_kind.x + 0.5);
+    if (kind == 0u) {
+        return 1.0;
+    }
+    if (kind == 1u) {
+        float2 radii = sprite.clip_center.zw;
+        if (radii.x <= 0.0 || radii.y <= 0.0) {
+            return 0.0;
+        }
+        float2 q = (position - sprite.clip_center.xy) / radii;
+        float sdf = (length(q) - 1.0) * (radii.x + radii.y) * 0.5;
+        return saturate(0.5 - sdf);
+    }
+    if (kind == 3u) {
+        Bounds bounds;
+        bounds.origin = sprite.clip_center.xy;
+        bounds.size = sprite.clip_center.zw;
+        Corners radii;
+        radii.top_left = sprite.clip_radii.x;
+        radii.top_right = sprite.clip_radii.y;
+        radii.bottom_right = sprite.clip_radii.z;
+        radii.bottom_left = sprite.clip_radii.w;
+        return saturate(0.5 - quad_sdf(position, bounds, radii));
+    }
+
+    uint n = uint(sprite.clip_kind.y + 0.5);
+    if (n < 3u) {
+        return 1.0;
+    }
+    int winding = 0;
+    int crossings = 0;
+    float min_dist = 1e9;
+    for (uint i = 0u; i < 32u; i++) {
+        if (i >= n) {
+            break;
+        }
+        float2 a = sprite.polygon[i].xy;
+        float2 b = sprite.polygon[(i + 1u) % n].xy;
+        float2 ab = b - a;
+        float t = clamp(dot(position - a, ab) / max(dot(ab, ab), 1e-9), 0.0, 1.0);
+        min_dist = min(min_dist, length(position - (a + ab * t)));
+        float is_left = (b.x - a.x) * (position.y - a.y) - (position.x - a.x) * (b.y - a.y);
+        if (a.y <= position.y) {
+            if (b.y > position.y && is_left > 0.0) {
+                winding++;
+            }
+        } else {
+            if (b.y <= position.y && is_left < 0.0) {
+                winding--;
+            }
+        }
+        if ((a.y > position.y) != (b.y > position.y)) {
+            float x_intersect = a.x + (position.y - a.y) * (b.x - a.x) / (b.y - a.y);
+            if (position.x < x_intersect) {
+                crossings++;
+            }
+        }
+    }
+    bool inside = sprite.clip_kind.z > 0.5 ? (crossings % 2 == 1) : (winding != 0);
+    float signed_dist = inside ? -min_dist : min_dist;
+    return saturate(0.5 - signed_dist);
+}
+
+float group_mask_stop_value(uint i) {
+    GroupSprite sprite = group_sprites[0];
+    float4 c = sprite.mask_stops[i];
+    float luminance = 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b;
+    return sprite.mask_dir.w > 0.5 ? c.a * luminance : c.a;
+}
+
+// The mask-image gradient's alpha at `position`, in the group's own pixels.
+float group_mask_alpha(float2 position) {
+    GroupSprite sprite = group_sprites[0];
+    float2 bounds_size = sprite.mask_bounds.zw;
+    if (bounds_size.x <= 0.0 || bounds_size.y <= 0.0) {
+        return 1.0;
+    }
+    uint n = uint(sprite.mask_dir.z + 0.5);
+    if (n < 2u) {
+        return 1.0;
+    }
+    float2 direction = sprite.mask_dir.xy;
+    float gradient_line = abs(bounds_size.x * direction.x) + abs(bounds_size.y * direction.y);
+    float2 center = sprite.mask_bounds.xy + bounds_size * 0.5;
+    float t = clamp(dot(position - center, direction) / max(gradient_line, 1e-6) + 0.5,
+        sprite.mask_positions[0].x, sprite.mask_positions[n - 1u].x);
+    uint i = 0u;
+    while (i + 1u < n && t > sprite.mask_positions[i + 1u].x) {
+        i++;
+    }
+    if (i + 1u >= n) {
+        return group_mask_stop_value(n - 1u);
+    }
+    float a = sprite.mask_positions[i].x;
+    float b = sprite.mask_positions[i + 1u].x;
+    float s = clamp((t - a) / max(b - a, 1e-6), 0.0, 1.0);
+    return lerp(group_mask_stop_value(i), group_mask_stop_value(i + 1u), s);
 }
 
 float4 group_sprite_fragment(GroupSpriteFragmentInput input): SV_Target {
@@ -1255,5 +1444,152 @@ float4 group_sprite_fragment(GroupSpriteFragmentInput input): SV_Target {
         dot(sprite.rows[3], color)
     ) + sprite.offset;
     float4 clamped = saturate(recolored);
-    return float4(clamped.rgb, clamped.a * sprite.opacity);
+
+    // clip-path/mask-image are evaluated in the group's own pixels, so a transform
+    // moves the clipped result with the group.
+    float2 local = input.texture_coords * sprite.viewport_size.xy;
+    float coverage = group_clip_coverage(local) * group_mask_alpha(local);
+    float alpha = clamped.a * sprite.opacity * coverage;
+    uint blend_id = uint(sprite.clip_kind.w + 0.5);
+    if (blend_id == 0u) {
+        // The fixed-function blend multiplies RGB by source alpha for this non-premultiplied
+        // shader output.
+        return float4(clamped.rgb, alpha);
+    }
+
+    float4 dst = t_dst.Sample(s_sprite, input.position.xy / sprite.viewport_size.xy);
+    float3 cb = dst.a > 0.0 ? dst.rgb / dst.a : float3(0.0, 0.0, 0.0);
+    float3 blended = group_blend_color(blend_id, cb, clamped.rgb);
+    float3 co = alpha * (1.0 - dst.a) * clamped.rgb + alpha * dst.a * blended
+        + (1.0 - alpha) * dst.a * cb;
+    float ao = alpha + dst.a * (1.0 - alpha);
+    // The replacing pipeline writes the already-composited premultiplied result.
+    return float4(co, ao);
+}
+
+/*
+**
+**              Backdrop blur and drop shadows (gpuijs patch)
+**
+*/
+
+struct BackdropPass {
+    float4 dst;              // xy origin, zw size
+    float4 target_size;      // xy target size
+    float4 src;              // xy origin, zw size
+    float4 src_texture_size; // xy source texture size
+    float4 scale;            // xy source texels per target pixel
+    float4 direction;        // xy blur axis
+    float4 bounds;           // xy origin, zw size
+    float4 radii;            // x top-left, y top-right, z bottom-right, w bottom-left
+    float4 mask;             // xy origin, zw size
+    float4 mask_radii;       // same corner order as radii
+    float4 shadow_color;     // rgba
+    float4 sigma_opacity;    // x sigma / shadow flag, y opacity
+};
+
+StructuredBuffer<BackdropPass> backdrop_passes: register(t1);
+
+struct BackdropVertexOutput {
+    float4 position: SV_Position;
+};
+
+BackdropVertexOutput backdrop_vertex_impl(uint vertex_id) {
+    BackdropPass params = backdrop_passes[0];
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    float2 position = params.dst.xy + unit_vertex * params.dst.zw;
+    float2 clip = position / params.target_size.xy * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    BackdropVertexOutput output;
+    output.position = float4(clip, 0.0, 1.0);
+    return output;
+}
+
+BackdropVertexOutput backdrop_downsample_vertex(uint vertex_id: SV_VertexID) {
+    return backdrop_vertex_impl(vertex_id);
+}
+
+BackdropVertexOutput backdrop_blur_vertex(uint vertex_id: SV_VertexID) {
+    return backdrop_vertex_impl(vertex_id);
+}
+
+BackdropVertexOutput backdrop_composite_vertex(uint vertex_id: SV_VertexID) {
+    return backdrop_vertex_impl(vertex_id);
+}
+
+// A point in source texels, kept inside the source rectangle, as texture coordinates.
+float2 backdrop_coords(float2 texel) {
+    BackdropPass params = backdrop_passes[0];
+    float2 low = params.src.xy + float2(0.5, 0.5);
+    float2 high = max(low, params.src.xy + params.src.zw - float2(0.5, 0.5));
+    return clamp(texel, low, high) / params.src_texture_size.xy;
+}
+
+float4 backdrop_downsample_fragment(BackdropVertexOutput input): SV_Target {
+    BackdropPass params = backdrop_passes[0];
+    float2 texel = params.src.xy + (input.position.xy - params.dst.xy) * params.scale.xy;
+    return t_sprite.Sample(s_sprite, backdrop_coords(texel));
+}
+
+// One axis of a Gaussian out to 3 sigma. Each tap pair is read with one bilinear
+// sample at their weighted midpoint, halving the reads.
+float4 backdrop_blur_fragment(BackdropVertexOutput input): SV_Target {
+    BackdropPass params = backdrop_passes[0];
+    float2 center = params.src.xy + (input.position.xy - params.dst.xy);
+    float sigma = params.sigma_opacity.x;
+    float k = -0.5 / (sigma * sigma);
+    int radius = int(ceil(sigma * 3.0));
+    float4 sum = t_sprite.Sample(s_sprite, backdrop_coords(center));
+    float total = 1.0;
+    for (int i = 1; i <= radius; i += 2) {
+        float w1 = exp(k * float(i * i));
+        float w2 = i < radius ? exp(k * float((i + 1) * (i + 1))) : 0.0;
+        float w = w1 + w2;
+        float2 offset = params.direction.xy * ((float(i) * w1 + float(i + 1) * w2) / w);
+        sum += (t_sprite.Sample(s_sprite, backdrop_coords(center + offset)) +
+                t_sprite.Sample(s_sprite, backdrop_coords(center - offset))) * w;
+        total += 2.0 * w;
+    }
+    return sum / total;
+}
+
+// The blurred texels stretched back over the box, inside its rounded corners and
+// the content mask. In shadow mode the source's alpha silhouette is recolored.
+float4 backdrop_composite_fragment(BackdropVertexOutput input): SV_Target {
+    BackdropPass params = backdrop_passes[0];
+    Bounds bounds;
+    bounds.origin = params.bounds.xy;
+    bounds.size = params.bounds.zw;
+    Corners radii;
+    radii.top_left = params.radii.x;
+    radii.top_right = params.radii.y;
+    radii.bottom_right = params.radii.z;
+    radii.bottom_left = params.radii.w;
+    if (quad_sdf(input.position.xy, bounds, radii) > 0.0) {
+        discard;
+    }
+
+    Bounds mask;
+    mask.origin = params.mask.xy;
+    mask.size = params.mask.zw;
+    Corners mask_corner_radii;
+    mask_corner_radii.top_left = params.mask_radii.x;
+    mask_corner_radii.top_right = params.mask_radii.y;
+    mask_corner_radii.bottom_right = params.mask_radii.z;
+    mask_corner_radii.bottom_left = params.mask_radii.w;
+    if (quad_sdf(input.position.xy, mask, mask_corner_radii) > 0.0) {
+        discard;
+    }
+
+    float2 texel = params.src.xy + (input.position.xy - params.dst.xy) * params.scale.xy;
+    float4 sample = t_sprite.Sample(s_sprite, backdrop_coords(texel));
+    float opacity = params.sigma_opacity.y;
+    if (params.sigma_opacity.x > 0.5) {
+        float alpha = sample.a * params.shadow_color.a * opacity;
+        return float4(params.shadow_color.rgb, alpha);
+    }
+    float alpha = sample.a * opacity;
+    // The render target stores composited premultiplied colors. Undo that here because
+    // the fixed-function blend multiplies RGB by source alpha again.
+    float3 rgb = sample.a > 0.0001 ? sample.rgb / sample.a : float3(0.0, 0.0, 0.0);
+    return float4(rgb, alpha);
 }

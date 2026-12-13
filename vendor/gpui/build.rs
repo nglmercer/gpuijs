@@ -296,6 +296,9 @@ mod windows {
             "monochrome_sprite",
             "polychrome_sprite",
             "group_sprite",
+            "backdrop_downsample",
+            "backdrop_blur",
+            "backdrop_composite",
         ];
 
         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
