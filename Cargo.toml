@@ -35,6 +35,7 @@ windows-sys = { version = "0.61", features = [
 [target.'cfg(target_os = "linux")'.dependencies]
 zbus = "5.19"
 ksni = { version = "0.3.8", default-features = false, features = ["async-io"] }
+libc = "0.2"
 
 # AVFoundation playback for <video> and <audio> (src/media.rs), with the crates gpui uses for it.
 [target.'cfg(target_os = "macos")'.dependencies]

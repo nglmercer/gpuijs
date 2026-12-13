@@ -1,42 +1,44 @@
 //! Opt-in single-instance forwarding.
 //!
-//! Windows uses a session-local mutex as the lock and a named pipe as the launch-forwarding
-//! channel. The pipe alone cannot be the lock: Windows permits many server instances of one
-//! pipe name. The first process keeps both for its lifetime; a later process writes its launch
+//! Windows uses a session-local mutex and named pipe. Linux uses a file lock and a Unix socket.
+//! The first process keeps the lock for its lifetime. A later process writes its launch
 //! arguments as one JSON line and is expected to quit when its lock request answers false.
-
-use serde_json::{json, Value};
 
 use crate::render::Bridge;
 
 #[cfg(windows)]
+use std::path::PathBuf;
+#[cfg(any(windows, target_os = "linux"))]
 use {
     crate::{ipc, tree::HTML},
     gpui::App,
+    serde_json::{Value, json},
     std::{
         collections::HashMap,
         io::{BufRead, BufReader, Write},
-        path::PathBuf,
         sync::{Mutex, OnceLock},
         time::Duration,
     },
 };
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[derive(Debug)]
-pub struct Launch {
-    pub args: Vec<String>,
-    pub cwd: String,
+struct Launch {
+    args: Vec<String>,
+    cwd: String,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 struct Owner {
     // Keeping the raw handle in the owner map documents that the process owns the mutex for life.
     // Windows releases it if the process exits, even without an explicit CloseHandle.
+    #[cfg(windows)]
     _mutex_handle: usize,
+    #[cfg(target_os = "linux")]
+    _lock_file: std::fs::File,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 fn owners() -> &'static Mutex<HashMap<String, Owner>> {
     static OWNERS: OnceLock<Mutex<HashMap<String, Owner>>> = OnceLock::new();
     OWNERS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -65,18 +67,10 @@ fn mutex_name(key: &str) -> String {
 
 #[cfg(windows)]
 fn forward_launch(pipe: &PathBuf, args: &[String], cwd: &str) -> Result<(), String> {
-    let payload = json!({ "args": args, "cwd": cwd }).to_string() + "\n";
     let mut last_error = None;
     for _ in 0..50 {
         match ipc::IpcStream::connect(pipe) {
-            Ok(mut stream) => {
-                return stream
-                    .write_all(payload.as_bytes())
-                    .and_then(|_| stream.flush())
-                    .map_err(|error| {
-                        format!("forwarding launch to the running instance failed: {error}")
-                    });
-            }
+            Ok(stream) => return write_launch(stream, args, cwd),
             Err(error) => {
                 last_error = Some(error);
                 std::thread::sleep(Duration::from_millis(20));
@@ -91,6 +85,15 @@ fn forward_launch(pipe: &PathBuf, args: &[String], cwd: &str) -> Result<(), Stri
     ))
 }
 
+#[cfg(any(windows, target_os = "linux"))]
+fn write_launch(mut stream: ipc::IpcStream, args: &[String], cwd: &str) -> Result<(), String> {
+    let payload = json!({ "args": args, "cwd": cwd }).to_string() + "\n";
+    stream
+        .write_all(payload.as_bytes())
+        .and_then(|_| stream.flush())
+        .map_err(|error| format!("forwarding launch to the running instance failed: {error}"))
+}
+
 /// Requests ownership. The first owner's pipe accepts later launch arguments and forwards them
 /// to JS as `second-instance`; a later owner candidate forwards its own arguments and answers false.
 #[cfg(windows)]
@@ -102,7 +105,7 @@ pub fn request(
     cx: &mut App,
 ) -> Result<bool, String> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_ALREADY_EXISTS};
+    use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
     use windows_sys::Win32::System::Threading::CreateMutexW;
 
     if key.trim().is_empty() {
@@ -140,6 +143,18 @@ pub fn request(
             ));
         }
     };
+    owners().lock().unwrap().insert(
+        key.to_owned(),
+        Owner {
+            _mutex_handle: handle as usize,
+        },
+    );
+    listen_for_launches(listener, bridge, cx);
+    Ok(true)
+}
+
+#[cfg(any(windows, target_os = "linux"))]
+fn listen_for_launches(listener: ipc::IpcListener, bridge: &Bridge, cx: &mut App) {
     let (tx, mut rx) = futures::channel::mpsc::unbounded::<Launch>();
     std::thread::spawn(move || {
         while let Ok(stream) = listener.accept() {
@@ -164,12 +179,6 @@ pub fn request(
         }
     });
 
-    owners().lock().unwrap().insert(
-        key.to_owned(),
-        Owner {
-            _mutex_handle: handle as usize,
-        },
-    );
     let bridge = bridge.clone();
     cx.spawn(async move |_| {
         use futures::StreamExt as _;
@@ -185,10 +194,15 @@ pub fn request(
         }
     })
     .detach();
-    Ok(true)
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::request;
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn request(
     _key: &str,
     _args: Vec<String>,
@@ -196,7 +210,7 @@ pub fn request(
     _bridge: &Bridge,
     _cx: &mut gpui::App,
 ) -> Result<bool, String> {
-    Err("single-instance locking is currently implemented only on Windows".into())
+    Err("single-instance locking is supported on Windows and Linux".into())
 }
 
 #[cfg(test)]
@@ -213,9 +227,11 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn windows_paths_are_local_and_keyed() {
-        assert!(pipe_path("one")
-            .to_string_lossy()
-            .ends_with(&format!("single-{}", key_id("one"))));
+        assert!(
+            pipe_path("one")
+                .to_string_lossy()
+                .ends_with(&format!("single-{}", key_id("one")))
+        );
         assert!(mutex_name("one").starts_with(r"Local\gpuijs-single-"));
     }
 }
