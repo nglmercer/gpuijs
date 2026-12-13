@@ -133,7 +133,7 @@ pub struct Computed {
     /// Full styles with the state applied; gpui refines `base` with them while the state holds.
     /// Boxed: most elements have none, and an inline one would make every node several KB.
     pub hover: Option<Box<StateStyle>>,
-    pub active: Option<Box<StyleRefinement>>,
+    pub active: Option<Box<StateStyle>>,
     pub focus: Option<Box<StateStyle>>,
     /// Hovered while focused; only computed when both states have rules.
     pub hover_focus: Option<Box<StateStyle>>,
@@ -1066,7 +1066,7 @@ impl Walk<'_> {
             overflow,
             overflow_cascade,
             hover,
-            active: with_state(HOVER | ACTIVE).map(|c| Box::new(c.style)),
+            active: with_state(HOVER | ACTIVE).map(state_style),
             focus,
             hover_focus,
             focus_visible,
@@ -1113,9 +1113,9 @@ impl Walk<'_> {
         // An SVG `opacity` attribute is a style below every CSS rule (presentation attributes are),
         // so a CSS transition animates it: MUI X Charts fades pie slices by attribute.
         if let Some(o) = node.props.attrs.get("opacity").and_then(|v| v.trim().parse().ok()) {
-            let states = [&mut computed.hover, &mut computed.focus];
+            let states = [&mut computed.hover, &mut computed.focus, &mut computed.active];
             let states = states.into_iter().flatten().map(|s| &mut s.style);
-            for s in std::iter::once(&mut computed.base).chain(states).chain(computed.active.as_deref_mut()) {
+            for s in std::iter::once(&mut computed.base).chain(states) {
                 s.opacity.get_or_insert(o);
             }
         }

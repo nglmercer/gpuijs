@@ -111,6 +111,14 @@ fn hover_overflow_rollback_is_distinct_from_a_missing_declaration() {
 }
 
 #[test]
+fn pressed_style_keeps_its_overflow_cascade() {
+    let c = inner(".x:hover { overflow: visible } .x:active { overflow: hidden }", "x");
+    use lightningcss::properties::overflow::OverflowKeyword::{Hidden, Visible};
+    assert_eq!(c.hover.expect("hover style").overflow.axes, [Visible; 2]);
+    assert_eq!(c.active.expect("pressed style").overflow.axes, [Hidden; 2]);
+}
+
+#[test]
 fn inline_style_vs_important() {
     let c = styles(
         ".x { padding-top: 1px; padding-left: 9px !important }",

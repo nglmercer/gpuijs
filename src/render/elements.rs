@@ -302,7 +302,7 @@ impl Root {
         if id == BODY && c.base.position.is_none() && el.style().min_size.height.is_none() {
             el.style().min_size.height = Some(gpui::relative(1.).into());
         }
-        if let Some(a) = c.active.as_deref().cloned().map(visible_shadows)
+        if let Some(a) = c.active.as_deref().map(|state| visible_shadows(state.style.clone()))
             && !no_pointer
         {
             el = el.active(move |_| a);

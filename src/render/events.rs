@@ -517,6 +517,7 @@ impl Root {
                 if css_hover {
                     Self::install_css_hover_events(&this, window);
                 }
+                let (press_ended, press_interrupted) = (this.clone(), this.clone());
                 window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| match phase {
                     DispatchPhase::Capture => {
                         if !down.pointer_focus.get() {
@@ -544,7 +545,13 @@ impl Root {
                             return;
                         }
                         down.down.set(false);
-                        down.down_target.set(Some(target.unwrap_or(BODY)));
+                        let target = Some(target.unwrap_or(BODY));
+                        let previous = down.down_target.replace(target);
+                        let _ = this.update(cx, |root, cx| {
+                            if root.svg_press_changes_overflow(target) || root.svg_press_changes_overflow(previous) {
+                                cx.notify();
+                            }
+                        });
                         down.on_select.set(false);
                         down.region.set(false);
                         down.editing.set(false);
@@ -614,6 +621,11 @@ impl Root {
                     up.up.set(false);
                     up.up_target.set(hit);
                     let pressed = up.down_target.take();
+                    let _ = press_ended.update(cx, |root, cx| {
+                        if root.svg_press_changes_overflow(pressed) {
+                            cx.notify();
+                        }
+                    });
                     up.released_press.set(pressed);
                     up.click.set(false);
                     up.dblclick.set(false);
@@ -669,7 +681,12 @@ impl Root {
                             if let Some(held) = e.pressed_button {
                                 moved.buttons.set(moved.buttons.get() | BUTTON_MASKS[dom_button(held)]);
                             } else if moved.buttons.replace(0) != 0 {
-                                moved.down_target.set(None);
+                                let pressed = moved.down_target.take();
+                                let _ = press_interrupted.update(cx, |root, cx| {
+                                    if root.svg_press_changes_overflow(pressed) {
+                                        cx.notify();
+                                    }
+                                });
                                 for target in &moved.secondary_targets {
                                     target.set(None);
                                 }

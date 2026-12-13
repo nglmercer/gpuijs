@@ -87,7 +87,34 @@ fn identity_transform(style: &StyleRefinement) -> bool {
         && style.skew.is_none_or(|s| s.x == 0.0 && s.y == 0.0)
 }
 
+// GPUI applies the hovered-and-pressed cascade to its interactive boxes. Only use
+// it for the raster when pressing actually changed overflow, so e.g. an active
+// box shadow doesn't replace the overflow set by the current focus state.
+fn pressed_overflow(c: &Computed) -> Option<OverflowCascade> {
+    let pressed = c.active.as_deref()?.overflow;
+    let hovered = c.hover.as_deref().map_or(c.overflow_cascade, |state| state.overflow);
+    (pressed != hovered).then_some(pressed)
+}
+
 impl Root {
+    fn press_path(&self, target: Option<u64>) -> impl Iterator<Item = u64> + '_ {
+        std::iter::successors(target, |id| self.tree.nodes.get(id)?.parent)
+    }
+
+    pub(super) fn svg_press_changes_overflow(&self, target: Option<u64>) -> bool {
+        self.press_path(target)
+            .any(|id| self.styles.get(&id).is_some_and(|c| pressed_overflow(c).is_some()))
+    }
+
+    fn svg_overflow_cascade(&self, id: u64, c: &Computed) -> OverflowCascade {
+        if let Some(pressed) = pressed_overflow(c)
+            && self.press_path(self.reported.down_target.get()).any(|pressed_id| pressed_id == id)
+        {
+            return pressed;
+        }
+        self.target_state(id, c).map_or(c.overflow_cascade, |state| state.overflow)
+    }
+
     // Interaction states are selected at render time. Resolve explicit inheritance
     // against the parent's selected state instead of the parent's base cascade.
     fn svg_overflow(&self, id: u64, cascade: OverflowCascade) -> [OverflowKeyword; 2] {
@@ -96,8 +123,7 @@ impl Root {
             self.tree.get(id).parent
                 .and_then(|parent| Some((parent, self.styles.get(&parent)?)))
                 .map_or(initial, |(parent, style)| {
-                    let active = self.target_state(parent, style)
-                        .map_or(style.overflow_cascade, |state| state.overflow);
+                    let active = self.svg_overflow_cascade(parent, style);
                     self.svg_overflow(parent, active)
                 })
         } else {
@@ -186,8 +212,7 @@ impl Root {
         // An outer SVG's UA overflow is hidden; expanding every drawing whose geometry exceeds
         // its viewport would invert that. Only an explicit overflow declaration (or presentation
         // attribute) opting back into visible overflow gets the expanded raster viewport.
-        let overflow_cascade = self.target_state(id, c)
-            .map_or(c.overflow_cascade, |state| state.overflow);
+        let overflow_cascade = self.svg_overflow_cascade(id, c);
         let overflow_declared = overflow_cascade.declared
             || (!overflow_cascade.reverted
                 && self.tree.get(id).props.attrs.get("overflow")
