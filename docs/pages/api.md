@@ -343,7 +343,7 @@ URLs that arrive before the first `open-url` listener is registered are buffered
 
 **Single-instance forwarding (Windows and Linux).** `await app.requestSingleInstanceLock()` opts in before opening the first window. The first process resolves `true`; a later process with the same lock identity forwards its full argv and working directory to the first process and resolves `false`, at which point the app should call `app.quit()` and avoid opening windows. The running instance receives Electron-shaped `second-instance` `(event, argv, workingDirectory)`, and URL-looking entries in that argv also go through `open-url`. The optional `key` overrides the default lock identity (the app name plus its user-data path) for tests or independent components.
 
-Electron's API is synchronous because Chromium owns the lock before the app runs. gpuijs's native host owns the lock and forwarding channel, so the result is a Promise. On Linux, gpuijs uses the first suitable private directory among `$XDG_RUNTIME_DIR`, `/run/user/<uid>`, and `$HOME/.gpuijs-runtime`. On macOS the request resolves `false`, and LaunchServices routes URL opens to the running installed bundle.
+Electron's API is synchronous because Chromium owns the lock before the app runs. gpuijs's native host owns the lock and forwarding channel, so the result is a Promise. On Linux, gpuijs uses a private `$XDG_RUNTIME_DIR` or `/run/user/<uid>` when available. Otherwise it needs a writable home directory and uses a private subdirectory of `$HOME/.gpuijs-runtime` scoped to the current kernel boot. On macOS the request resolves `false`, and LaunchServices routes URL opens to the running installed bundle.
 
 **Honest limits.**
 

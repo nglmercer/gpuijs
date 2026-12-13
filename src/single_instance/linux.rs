@@ -40,12 +40,14 @@ fn runtime_dir() -> io::Result<PathBuf> {
                 })
         })
         .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "no usable home directory"))?;
-    let fallback = home.join(".gpuijs-runtime");
-    match DirBuilder::new().mode(0o700).create(&fallback) {
-        Ok(()) => {}
-        Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
-    }
+    // Homes can be shared across machines. Scope the fallback to this running kernel,
+    // since file locks can cross machines but a Unix socket cannot.
+    let boot_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")?;
+    let fallback = home.join(".gpuijs-runtime").join(boot_id.trim());
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&fallback)?;
     if !is_private_dir(&fallback, uid) {
         return Err(io::Error::new(
             ErrorKind::PermissionDenied,
