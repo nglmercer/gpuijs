@@ -5,9 +5,11 @@ React, Vue and Solid apps rendered natively by [GPUI](https://gpui.rs). The app 
 ## Install
 
 ```sh
-bun add @gpuijs/core react   # or vue, solid-js; platform packages supply the macOS and Windows hosts
+bun add @gpuijs/core react   # or vue, solid-js
 bunx gpuijs dev .      # runs src/main.tsx in a native window
 ```
+
+For Linux and Windows, use a source build until matching npm host packages are released. See the [packaging guide](docs/pages/shipping.md).
 
 ## Docs
 

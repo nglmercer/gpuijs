@@ -76,8 +76,15 @@ jobs:
           if-no-files-found: error
 
   linux:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+            machine: x86_64
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
     env:
       CARGO_BUILD_JOBS: "2"
       LIBGL_ALWAYS_SOFTWARE: "1"
@@ -93,7 +100,7 @@ jobs:
             libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev \
             libx11-dev libxcb1-dev libxcb-xfixes0-dev libxcb-shape0-dev libxcb-randr0-dev \
             libegl1 libopengl0 libgl1-mesa-dri libvulkan1 mesa-vulkan-drivers \
-            dbus-x11 weston
+            dbus-x11 weston xvfb xauth
       - run: bun install --frozen-lockfile
       - run: bun run typecheck && bun test src --timeout 15000
         working-directory: js
@@ -110,17 +117,31 @@ jobs:
               printf "%d of %d iframe-provider lines covered\n", hit, lines
               exit !(lines > 0 && hit == lines)
             }' "$RUNNER_TEMP/iframe-coverage/lcov.info"
-      - run: cargo test --locked
-      - run: cargo build --locked --bin gpuijs
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release --bin gpuijs
       - name: Check Canvas and iframe pixels in a Wayland window
         env:
           GPUIJS_TEST_COMPOSITOR: weston
+          GPUIJS_HOST: ${{ github.workspace }}/target/release/gpuijs
         run: tools/run-linux-surface-checks.sh
       - name: Verify Vue startup uses the app's native window options
         env:
           GPUIJS_TEST_COMPOSITOR: weston
+          GPUIJS_HOST: ${{ github.workspace }}/target/release/gpuijs
         run: tools/run-linux-surface-checks.sh --vue
       - name: Verify Three.js and PixiJS 3D glTF rendering
         env:
           GPUIJS_TEST_COMPOSITOR: weston
+          GPUIJS_HOST: ${{ github.workspace }}/target/release/gpuijs
         run: tools/run-linux-surface-checks.sh --3d
+      - name: Pack Linux npm host and build a Vue app from the tarballs
+        run: scripts/pack-linux.sh
+      - name: Verify the portable Vue app in a Wayland window
+        env:
+          GPUIJS_TEST_COMPOSITOR: weston
+        run: tools/run-linux-surface-checks.sh --vue --packaged "target/linux-pack/smoke/vue-demo-linux-${{ matrix.machine }}/AppRun"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: target/linux-pack/gpuijs-linux-${{ matrix.arch }}-*.tgz
+          if-no-files-found: error

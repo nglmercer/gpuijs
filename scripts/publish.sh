@@ -3,9 +3,9 @@
 # those packages and js/ to npm. Bump the version in js/package.json, its optionalDependencies
 # and npm/*/package.json together first. `scripts/publish.sh --dry-run` packs without publishing.
 #
-# macOS builds both darwin architectures on one Mac. Linux x64 must be built on Linux x86_64
-# (scripts/pack-linux.sh stages and verifies exactly these artifacts); copy npm/linux-x64/gpuijs
-# onto the publishing machine or publish that package there. win32 follows scripts/pack-windows.ps1.
+# macOS builds both darwin architectures on one Mac. Build Linux hosts on matching Linux
+# machines with scripts/pack-linux.sh, and Windows hosts with scripts/pack-windows.ps1.
+# Copy the staged binaries onto the publishing machine or publish the host packages there.
 set -e
 cd "$(dirname "$0")/.."
 if [ "$(uname)" = "Darwin" ]; then
