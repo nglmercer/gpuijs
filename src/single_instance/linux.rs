@@ -40,14 +40,22 @@ fn runtime_dir() -> io::Result<PathBuf> {
                 })
         })
         .ok_or_else(|| io::Error::new(ErrorKind::PermissionDenied, "no usable home directory"))?;
-    // Homes can be shared across machines. File locks can cross machines but a Unix socket
-    // cannot. A restricted procfs can hide the boot ID while still allowing /proc/self/fd.
-    let local_id = fs::read_to_string("/proc/sys/kernel/random/boot_id")
-        .or_else(|_| fs::read_to_string("/etc/machine-id"))?;
-    let fallback = home.join(".gpuijs-runtime").join(key_id(&format!(
-        "gpuijs-single-instance:{}",
-        local_id.trim()
-    )));
+    // Homes can be shared across machines. Use one stable machine identity even when
+    // launches have different views of procfs.
+    let machine_id = fs::read_to_string("/etc/machine-id")?;
+    let machine_id = machine_id.trim();
+    if machine_id.len() != 32
+        || !machine_id.bytes().all(|byte| byte.is_ascii_hexdigit())
+        || machine_id.bytes().all(|byte| byte == b'0')
+    {
+        return Err(io::Error::new(
+            ErrorKind::InvalidData,
+            "invalid /etc/machine-id",
+        ));
+    }
+    let fallback = home
+        .join(".gpuijs-runtime")
+        .join(key_id(&format!("gpuijs-single-instance:{machine_id}")));
     DirBuilder::new()
         .recursive(true)
         .mode(0o700)
