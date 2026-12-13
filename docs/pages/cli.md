@@ -45,7 +45,7 @@ It writes `.gpuijs/entry.css` with one `@import` per sheet and runs the Tailwind
 
 The CLI starts the host binary with the bundle's path. The host opens a socket and two pipes, starts Bun on the bundle, waits for it to connect and opens each window the app asks for. When the last window closes, the app is told and normally quits; an app that handles `window-all-closed` decides itself.
 
-The host binary is `GPUIJS_HOST` if set, else `target/debug/gpuijs` in a gpuijs checkout, else the one in the `@gpuijs/darwin-arm64` or `@gpuijs/darwin-x64` package npm installed with `@gpuijs/core`. Stopping the CLI with Ctrl+C (or `SIGTERM`) closes the window too.
+The host binary is `GPUIJS_HOST` if set, else `target/debug/gpuijs` (or `gpuijs.exe`) in a gpuijs checkout, else the one in the matching `@gpuijs/<platform>-<arch>` package installed with `@gpuijs/core`. Stopping the CLI with Ctrl+C (or `SIGTERM`) closes the window too.
 
 > [!NOTE]
 > There's no hot reload yet. Restart `gpuijs dev` to see changes.

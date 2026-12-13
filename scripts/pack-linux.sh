@@ -1,50 +1,70 @@
 #!/bin/sh
-# Stages the Linux npm host package and inspects both tarballs without publishing, then
-# installs them outside the checkout so the CLI must find the optional host through
-# package resolution. The Linux equivalent of scripts/pack-windows.ps1.
-# Run after cargo build --release. Usage: scripts/pack-linux.sh [app-dir]
-set -e
+# Run on Linux x64 after cargo build --release. Pack without publishing,
+# then install the tarballs outside the checkout and build a portable Vue demo.
+set -eu
 cd "$(dirname "$0")/.."
 root=$(pwd)
-if [ -n "$GPUIJS_HOST" ]; then echo 'Unset GPUIJS_HOST to test package resolution' >&2; exit 1; fi
-if [ "$(uname -sm)" != "Linux x86_64" ]; then echo 'Run the package check with Linux x64' >&2; exit 1; fi
-[ -f target/release/gpuijs ] || { echo 'cargo build --release first' >&2; exit 1; }
+if [ -n "${GPUIJS_HOST:-}" ]; then echo 'Unset GPUIJS_HOST to test package resolution' >&2; exit 1; fi
+if [ "$(uname -sm)" != "Linux x86_64" ]; then echo 'Run the package check on Linux x64' >&2; exit 1; fi
+arch=x64
+machine=x86_64
+elf_machine='Advanced Micro Devices X86-64'
+if [ "$(bun -p 'process.arch')" != "$arch" ]; then
+  echo "Use Linux $arch Bun to verify the package" >&2
+  exit 1
+fi
 
-host_dir=npm/linux-x64
-cp target/release/gpuijs "$host_dir/gpuijs"
-chmod +x "$host_dir/gpuijs"
-core_ver=$(node -e "console.log(require('./js/package.json').optionalDependencies['@gpuijs/linux-x64'])")
-bin_ver=$(node -e "console.log(require('./$host_dir/package.json').version)")
-[ "$core_ver" = "$bin_ver" ] || { echo 'Update the Linux package version and core optional dependency together' >&2; exit 1; }
+host="$root/target/release/gpuijs"
+host_dir="npm/linux-$arch"
+package_name="@gpuijs/linux-$arch"
+[ -x "$host" ] || { echo 'Run cargo build --release first' >&2; exit 1; }
+if ! LC_ALL=C readelf -h "$host" | grep -Eq "Machine:[[:space:]]+$elf_machine$"; then
+  echo "Expected a Linux $arch ELF host at $host" >&2
+  exit 1
+fi
+bun -e '
+  const [name, dir, arch] = process.argv.slice(1);
+  const core = await Bun.file("js/package.json").json();
+  const host = await Bun.file(dir + "/package.json").json();
+  if (host.name !== name || host.os?.[0] !== "linux" || host.cpu?.[0] !== arch ||
+      core.optionalDependencies?.[name] !== host.version) {
+    throw new Error("Linux host metadata must match its platform and the core optional dependency");
+  }
+' "$package_name" "$host_dir" "$arch"
+install -m 755 "$host" "$host_dir/gpuijs"
+cp LICENSE "$host_dir/"
+cp LICENSE js/
 
 stage="$root/target/linux-pack"
-rm -rf "$stage"
 mkdir -p "$stage"
-pack() {
-  cp LICENSE "$1/"
-  (cd "$1" && npm pack --pack-destination "$stage" >/dev/null)
-  ls "$stage"/*.tgz | tail -1
-}
-host_tgz=$(cd "$host_dir" && npm pack --pack-destination "$stage" | tail -1)
-core_tgz=$(cd js && npm pack --pack-destination "$stage" | tail -1)
-echo "packed: $host_tgz $core_tgz"
+# Pack with Bun rather than npm: Bun is already a runtime requirement, while WSL can otherwise
+# resolve npm to the Windows installation through interop and write tarballs with UNC paths.
+host_tgz=gpuijs-linux-host.tgz
+core_tgz=gpuijs-core.tgz
+(cd "$host_dir" && bun pm pack --quiet --filename "$stage/$host_tgz" >/dev/null)
+(cd js && bun pm pack --quiet --filename "$stage/$core_tgz" >/dev/null)
 
-# Install both into a scratch project and resolve the host the way an end user does.
-scratch="$stage/scratch"
-mkdir -p "$scratch"
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+cp -R examples/vue-demo/src "$scratch/"
+bun -e '
+  const [scratch, name, core, host] = process.argv.slice(1);
+  const manifest = await Bun.file("examples/vue-demo/package.json").json();
+  manifest.dependencies["@gpuijs/core"] = "file:" + core;
+  manifest.overrides = { [name]: "file:" + host };
+  await Bun.write(scratch + "/package.json", JSON.stringify(manifest));
+' "$scratch" "$package_name" "$stage/$core_tgz" "$stage/$host_tgz"
 cd "$scratch"
-cat > package.json <<'JSON'
-{ "name": "gpuijs-pack-check", "private": true, "type": "module" }
-JSON
-npm install --no-audit --no-fund "$stage/$host_tgz" "$stage/$core_tgz" >/dev/null 2>&1 || \
-npm install --no-audit --no-fund "$stage/$host_tgz" "$stage/$core_tgz"
-resolved=$(node -e "
-const path = require('path');
-try {
-  const p = require.resolve('@gpuijs/linux-x64/package.json');
-  console.log(path.join(path.dirname(p), 'gpuijs'));
-} catch { process.exit(1) }
-")
-[ -x "$resolved" ] || { echo "host binary not resolvable at $resolved" >&2; exit 1; }
-"$resolved" --version >/dev/null 2>&1 || true  # host has no --version contract; existence is what matters
-echo "linux-x64 host resolves at $resolved"
+bun install
+bun node_modules/@gpuijs/core/bin/gpuijs.js build .
+
+portable=".gpuijs/vue-demo-linux-$machine"
+if [ ! -x "$portable/AppRun" ] || [ ! -x "$portable/Resources/app" ] ||
+   ! cmp -s "$host" "$portable/bin/vue-demo"; then
+  echo 'Portable app is missing the compiled sidecar or contains the wrong native host' >&2
+  exit 1
+fi
+mkdir -p "$stage/smoke"
+rm -rf "$stage/smoke/${portable##*/}"
+mv "$portable" "$stage/smoke/"
+echo "Vue smoke app ready at $stage/smoke/${portable##*/}/AppRun"
