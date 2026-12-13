@@ -6,7 +6,7 @@ use serde_json::json;
 use crate::css::Env;
 use crate::css::Pseudo;
 use crate::css::cascade::restyle_in_place;
-use crate::css::cascade::{Computed, PSEUDO, PSEUDO_TEXT, StyleCache, pseudo_id};
+use crate::css::cascade::{Computed, PSEUDO, PSEUDO_TEXT, StateStyle, StyleCache, pseudo_id};
 use crate::css::props::{Disp, GENERATED, counter_style};
 use crate::transition::Look;
 use crate::tree;
@@ -251,6 +251,10 @@ impl Root {
     /// The node's style for its current hover/focus state, partway through a transition if one runs.
     /// The style the node's state calls for, before any transition or animation.
     pub(super) fn target<'a>(&self, id: u64, c: &'a Computed) -> &'a StyleRefinement {
+        self.target_state(id, c).map_or(&c.base, |state| &state.style)
+    }
+
+    pub(super) fn target_state<'a>(&self, id: u64, c: &'a Computed) -> Option<&'a StateStyle> {
         let state = self.states.get(&id);
         // shortcut: a group's hover switches its descendants without a transition.
         let group = c
@@ -258,15 +262,11 @@ impl Root {
             .as_ref()
             .filter(|(g, _)| self.states.get(g).is_some_and(|s| s.hovered));
         let focused = state.is_some_and(|s| s.focused);
-        // A text field or editing host retains its focus indication during pointer use.
         // shortcut: hover styles don't combine with `:focus-visible` ones; the latter win.
-        if focused
-            && let Some(style) = c.focus_visible.as_deref()
-            && (!self.reported.pointer_focus.get()
-                || self.inputs.contains_key(&id)
-                || self.is_editing_host(id))
+        if let Some(style) = c.focus_visible.as_deref()
+            && self.has_visible_focus(id)
         {
-            return style;
+            return Some(style);
         }
         // `:focus-within` rules are among the `:focus` ones: focus inside the element shows them.
         // shortcut: so do its `:focus` rules (a focusable box with focus inside it is rare).
@@ -281,11 +281,18 @@ impl Root {
             (true, false) => c.hover.as_deref(),
             (false, false) => group.map(|(_, style)| &**style),
         }
-        .unwrap_or(&c.base)
+    }
+
+    pub(super) fn has_visible_focus(&self, id: u64) -> bool {
+        // A text field or editing host retains its focus indication during pointer use.
+        self.states.get(&id).is_some_and(|s| s.focused)
+            && (!self.reported.pointer_focus.get()
+                || self.inputs.contains_key(&id)
+                || self.is_editing_host(id))
     }
 
     /// Whether something inside `id` has focus.
-    fn focus_inside(&self, id: u64) -> bool {
+    pub(super) fn focus_inside(&self, id: u64) -> bool {
         let tree = &self.tree;
         self.states.iter().filter(|(_, s)| s.focused).any(|(&f, _)| {
             std::iter::successors(tree.nodes.get(&f).and_then(|n| n.parent), |&p| tree.nodes.get(&p).and_then(|n| n.parent))

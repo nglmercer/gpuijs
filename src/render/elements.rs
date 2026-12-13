@@ -302,9 +302,16 @@ impl Root {
         if id == BODY && c.base.position.is_none() && el.style().min_size.height.is_none() {
             el.style().min_size.height = Some(gpui::relative(1.).into());
         }
-        if let Some(a) = c.active.as_deref().cloned().map(visible_shadows)
+        if let Some(active) = c.active.as_deref()
             && !no_pointer
         {
+            let mut a = visible_shadows(active.style.clone());
+            if self.tree.get(id).tag == "svg" {
+                // The SVG wrapper handles clipping together with raster selection.
+                a.overflow = Default::default();
+            } else if let Some(pressed) = self.focused_press_style(id, c) {
+                a.overflow = pressed.style.overflow.clone();
+            }
             el = el.active(move |_| a);
         }
         el = self.wire_box_actions(el, id, c, no_pointer);

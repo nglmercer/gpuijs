@@ -158,11 +158,11 @@ impl Root {
                         &mut c.focus_visible,
                     ] {
                         if let Some(s) = state.as_deref_mut() {
-                            strip_position(s);
+                            strip_position(&mut s.style);
                         }
                     }
                     if let Some((_, s)) = &mut c.group {
-                        strip_position(s);
+                        strip_position(&mut s.style);
                     }
                     self.build_box_styled(id, &c)?
                 } else {

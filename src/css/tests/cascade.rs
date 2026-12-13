@@ -104,6 +104,40 @@ fn injected_style_follows_the_app_sheet() {
 }
 
 #[test]
+fn hover_overflow_rollback_is_distinct_from_a_missing_declaration() {
+    let c = inner(".x:hover { overflow-x: revert }", "x");
+    assert!(!c.overflow_cascade.reverted);
+    assert!(c.hover.expect("hover style").overflow.reverted);
+}
+
+#[test]
+fn pressed_style_keeps_its_overflow_cascade() {
+    let c = inner(".x:hover { overflow: visible } .x:active { overflow: hidden }", "x");
+    use lightningcss::properties::overflow::OverflowKeyword::{Hidden, Visible};
+    assert_eq!(c.hover.expect("hover style").overflow.axes, [Visible; 2]);
+    assert_eq!(c.active.expect("pressed style").overflow.axes, [Hidden; 2]);
+}
+
+#[test]
+fn important_focus_overflow_wins_during_press() {
+    let c = inner(".x:active { overflow: hidden } .x:focus { overflow: visible !important }", "x");
+    use lightningcss::properties::overflow::OverflowKeyword::{Hidden, Visible};
+    assert_eq!(c.active.expect("pressed style").overflow.axes, [Hidden; 2]);
+    assert_eq!(c.active_focus.expect("focused pressed style").overflow.axes, [Visible; 2]);
+}
+
+#[test]
+fn focus_visible_overflow_stays_in_the_pressed_cascade() {
+    let c = inner(
+        ".x { overflow: visible } .x:focus-visible { overflow: hidden } .x:active { box-shadow: 0 0 2px red }",
+        "x",
+    );
+    use lightningcss::properties::overflow::OverflowKeyword::{Hidden, Visible};
+    assert_eq!(c.active.expect("pressed style").overflow.axes, [Visible; 2]);
+    assert_eq!(c.active_focus_visible.expect("visibly focused pressed style").overflow.axes, [Hidden; 2]);
+}
+
+#[test]
 fn inline_style_vs_important() {
     let c = styles(
         ".x { padding-top: 1px; padding-left: 9px !important }",
@@ -116,6 +150,46 @@ fn inline_style_vs_important() {
     .unwrap();
     assert_eq!(c.base.padding.top, pxd(2.0));
     assert_eq!(c.base.padding.left, pxd(9.0));
+}
+
+#[test]
+fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
+    assert!(!inner("", "x").overflow_cascade.declared);
+    assert!(inner(".x { overflow: visible }", "x").overflow_cascade.declared);
+    assert!(!inner(".x { overflow-x: hidden }", "x").overflow_cascade.declared);
+    assert!(inner(".x { overflow-x: hidden; overflow-y: hidden }", "x").overflow_cascade.declared);
+    let c = styles("", "", "x", Some("overflow: visible"), WIDE)
+        .remove(&3)
+        .unwrap();
+    assert!(c.overflow_cascade.declared);
+
+    let c = inner(":root { --svg-overflow: visible } .x { overflow: var(--svg-overflow) }", "x");
+    assert!(c.overflow_cascade.declared);
+    assert!(c.overflow.iter().all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Visible));
+
+    assert!(!inner(".x { overflow: revert }", "x").overflow_cascade.declared);
+    assert!(inner(":root { --svg-overflow: revert } .x { overflow: var(--svg-overflow) }", "x").overflow_cascade.declared);
+    let c = inner(":root { --svg-overflow: revert } .x { overflow: var(--svg-overflow, visible) }", "x");
+    assert!(c.overflow_cascade.declared);
+    assert!(c.overflow.iter().all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Visible));
+    assert!(!inner(".x { overflow: visible; overflow: revert }", "x").overflow_cascade.declared);
+    assert!(inner(".x { overflow: revert; overflow: visible }", "x").overflow_cascade.declared);
+    assert!(inner(".x { overflow: initial }", "x").overflow_cascade.declared);
+    assert!(inner(".x { overflow: revert; all: initial }", "x").overflow_cascade.declared);
+    assert!(!inner(".x { all: initial; overflow: revert }", "x").overflow_cascade.declared);
+    assert!(!inner(".x { all: initial; overflow-x: revert }", "x").overflow_cascade.declared);
+
+    for declaration in ["all: inherit", "overflow: inherit"] {
+        let css = format!(".parent {{ overflow: hidden }} .child {{ {declaration} }}");
+        let c = styles(&css, "parent", "child", None, WIDE).remove(&3).unwrap();
+        assert!(c.overflow_cascade.declared, "{declaration}");
+        assert!(
+            c.overflow
+                .iter()
+                .all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Hidden),
+            "{declaration}"
+        );
+    }
 }
 
 #[test]
@@ -191,7 +265,7 @@ fn media_queries_follow_the_window() {
 fn hover_rules_become_state_styles() {
     let c = inner(".h { color: blue } .h:hover { background-color: red }", "h");
     assert!(c.base.background.is_none());
-    let hover = c.hover.expect("hover style");
+    let hover = c.hover.expect("hover style").style;
     assert!(hover.background.is_some());
     assert_eq!(
         hover.text.as_ref().unwrap().color,
@@ -244,7 +318,7 @@ fn sibling_hover_makes_a_group() {
     );
     let (group, style) = c.group.as_ref().expect("sibling hover group style");
     assert_eq!(*group, 2, "the group is the preceding sibling");
-    assert_eq!(style.text.as_ref().unwrap().color, red);
+    assert_eq!(style.style.text.as_ref().unwrap().color, red);
     assert!(c.hover.is_none(), "hovering the subject must not trigger the sibling rule");
 
     let styles = sibling_styles(
@@ -254,7 +328,7 @@ fn sibling_hover_makes_a_group() {
     let c = styles.get(&4).unwrap();
     let (group, style) = c.group.as_ref().expect("general-sibling hover group style");
     assert_eq!(*group, 2);
-    assert_eq!(style.text.as_ref().unwrap().color, red);
+    assert_eq!(style.style.text.as_ref().unwrap().color, red);
 }
 
 #[test]
@@ -748,10 +822,10 @@ fn pointer_events_none_inherits_and_auto_restores() {
 fn focus_visible_rules_apply_only_to_the_visible_focus_style() {
     let s = styles(".c:focus { opacity: .5 } .c:focus-visible { margin-left: 3px }", "", "c", None, WIDE);
     let c = &s[&3];
-    let focus = c.focus.as_deref().expect("a :focus style");
+    let focus = &c.focus.as_deref().expect("a :focus style").style;
     assert_eq!(focus.opacity, Some(0.5));
     assert_eq!(focus.margin.left, None, ":focus-visible isn't plain focus");
-    let visible = c.focus_visible.as_deref().expect("a :focus-visible style");
+    let visible = &c.focus_visible.as_deref().expect("a :focus-visible style").style;
     assert_eq!(visible.opacity, Some(0.5), "plain :focus rules hold too");
     assert!(visible.margin.left.is_some());
 }

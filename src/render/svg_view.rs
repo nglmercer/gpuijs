@@ -4,11 +4,13 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AbsoluteLength, AnyElement, Context, DefiniteLength, Image, ImageFormat, ImageSource,
-    InteractiveElement, IntoElement, Length, ParentElement, RenderImage, StyleRefinement, Styled,
-    Window, canvas, div, img, px,
+    InteractiveElement, IntoElement, Length, ObjectFit, ParentElement, RenderImage, StyleRefinement,
+    Styled, StyledImage, Window, canvas, div, img, px,
 };
 
-use crate::css::cascade::Computed;
+use lightningcss::properties::overflow::OverflowKeyword;
+
+use crate::css::cascade::{Computed, OverflowCascade, StateStyle};
 use crate::css::props::{Disp, REM};
 use crate::css::warn_once;
 use crate::svg;
@@ -86,6 +88,81 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 }
 
 impl Root {
+    fn press_path(&self, target: Option<u64>) -> impl Iterator<Item = u64> + '_ {
+        std::iter::successors(target, |id| self.tree.nodes.get(id)?.parent)
+    }
+
+    pub(super) fn svg_press_changes_overflow(&self, target: Option<u64>) -> bool {
+        self.press_path(target).any(|id| self.styles.get(&id).is_some_and(|c| {
+            let differs = |pressed: Option<&StateStyle>, idle: Option<&StateStyle>| {
+                let overflow = idle.map_or(c.overflow_cascade, |style| style.overflow);
+                pressed.is_some_and(|pressed| pressed.overflow != overflow)
+            };
+            let hovered_focus = c.hover_focus.as_deref().or(c.focus.as_deref()).or(c.hover.as_deref());
+            differs(c.active.as_deref(), c.hover.as_deref())
+                || differs(c.active_focus.as_deref(), hovered_focus)
+                || differs(c.active_focus_visible.as_deref(), c.focus_visible.as_deref().or(hovered_focus))
+        }))
+    }
+
+    pub(super) fn focused_press_style<'a>(&self, id: u64, c: &'a Computed) -> Option<&'a StateStyle> {
+        if let Some(pressed) = c.active_focus_visible.as_deref()
+            && self.has_visible_focus(id)
+        {
+            return Some(pressed);
+        }
+        let pressed = c.active_focus.as_deref()?;
+        (self.states.get(&id).is_some_and(|s| s.focused) || self.focus_inside(id)).then_some(pressed)
+    }
+
+    fn svg_overflow_cascade(&self, id: u64, c: &Computed) -> OverflowCascade {
+        if let Some(pressed) = self.focused_press_style(id, c).or(c.active.as_deref())
+            && self.press_path(self.reported.down_target.get()).any(|pressed_id| pressed_id == id)
+        {
+            return pressed.overflow;
+        }
+        self.target_state(id, c).map_or(c.overflow_cascade, |state| state.overflow)
+    }
+
+    // Interaction states are selected at render time. Resolve explicit inheritance
+    // against the parent's selected state instead of the parent's base cascade.
+    fn svg_overflow(&self, id: u64, cascade: OverflowCascade) -> [OverflowKeyword; 2] {
+        let initial = [OverflowKeyword::Visible; 2];
+        let parent = if cascade.inherit.iter().any(|inherit| *inherit) {
+            self.tree.get(id).parent
+                .and_then(|parent| Some((parent, self.styles.get(&parent)?)))
+                .map_or(initial, |(parent, style)| {
+                    let active = self.svg_overflow_cascade(parent, style);
+                    self.svg_overflow(parent, active)
+                })
+        } else {
+            initial
+        };
+        cascade.resolve(parent)
+    }
+
+    /// The expanded viewport for this inner SVG markup, parsed once until the markup, logical
+    /// size or device scale changes.
+    fn overflow_viewport(
+        &self,
+        id: u64,
+        inner: &str,
+        css_size: (f32, f32),
+        scale: f32,
+    ) -> Option<svg::OverflowViewport> {
+        let key = (inner.to_owned(), css_size, scale);
+        if let Some((old, viewport)) = self.svg_overflow.borrow().get(&id)
+            && *old == key
+        {
+            return viewport.clone();
+        }
+        let viewport = svg::expand_overflow(inner, css_size, scale);
+        self.svg_overflow
+            .borrow_mut()
+            .insert(id, (key, viewport.clone()));
+        viewport
+    }
+
     /// An inline `<svg>`, rasterized at the window's scale so it stays sharp.
     pub(super) fn svg(&self, id: u64, c: &Computed) -> AnyElement {
         let px_of = |l: Option<Length>| match l {
@@ -139,13 +216,40 @@ impl Root {
         let style = self.shown(id, c);
         let sizes = ((w * k, h * k), (w, h));
         let font = font.as_ref().map(|f| f.as_ref());
+        // `overflow: visible` SVG content can escape the element's layout box. Expand the raster
+        // viewport around the drawing bounds then; hit testing and layout still use the DOM box.
+        // An outer SVG's UA overflow is hidden; expanding every drawing whose geometry exceeds
+        // its viewport would invert that. Only an explicit overflow declaration (or presentation
+        // attribute) opting back into visible overflow gets the expanded raster viewport.
+        let overflow_cascade = self.svg_overflow_cascade(id, c);
+        let overflow_declared = overflow_cascade.declared
+            || (!overflow_cascade.reverted
+                && self.tree.get(id).props.attrs.get("overflow")
+                    .is_some_and(|v| v.trim().eq_ignore_ascii_case("visible")));
+        let overflow = (overflow_declared
+            && self.svg_overflow(id, overflow_cascade) == [OverflowKeyword::Visible; 2])
+        .then(|| {
+            let inner = svg::overflow_inner_markup(&self.tree, id, &paints_of, (w, h), font);
+            // Text bounds need system fonts, as rasterization does. While those load, this frame
+            // takes the ordinary markup path below, which holds the box blank; the redraw after
+            // loading measures and expands it.
+            if inner.contains("<text") && !self.svg_fonts_ready {
+                return None;
+            }
+            self.overflow_viewport(id, &inner, (w, h), k)
+        })
+        .flatten();
         // A big plain drawing is drawn in layers, so what changes is redrawn without the rest.
-        let layers = match (w * h > SVG_SYNC_AREA)
-            .then(|| svg::parts(&self.tree, id, &paints_of, sizes, font))
-            .flatten()
-        {
-            Some(parts) => self.svg_layers(&parts),
-            None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
+        // Overflow expansion is one layer: each part can extend over a different outside region.
+        let layers = match &overflow {
+            Some(viewport) => vec![viewport.markup.clone()],
+            None => match (w * h > SVG_SYNC_AREA)
+                .then(|| svg::parts(&self.tree, id, &paints_of, sizes, font))
+                .flatten()
+            {
+                Some(parts) => self.svg_layers(&parts),
+                None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
+            },
         };
         // Nothing to draw (a chart before it's measured, a hidden root): the box keeps its place,
         // events and size reports.
@@ -221,6 +325,37 @@ impl Root {
         let Some(image) = images.first().cloned() else {
             return empty();
         };
+        if let Some(viewport) = overflow {
+            let props = &self.tree.get(id).props;
+            let mut wrapper = match props.measure || !props.events.is_empty() {
+                true => self.boxed(id, c),
+                false => {
+                    let mut plain = div().id(("svg", id));
+                    if !c.no_pointer {
+                        plain = plain.hitbox_tag(id);
+                    }
+                    *plain.style() = style.clone();
+                    plain
+                }
+            };
+            wrapper.style().size.width.get_or_insert(px(w).into());
+            wrapper.style().size.height.get_or_insert(px(h).into());
+            // The expanded raster and its wrapper must agree even when the unpressed style clips.
+            wrapper.style().overflow.x = Some(gpui::Overflow::Visible);
+            wrapper.style().overflow.y = Some(gpui::Overflow::Visible);
+            // Percentage-sized SVGs are laid out larger or smaller than the intrinsic size the
+            // raster markup was measured at. Fractions scale the overflow child with the wrapper
+            // just as the plain image path does, instead of freezing it at intrinsic px.
+            let fraction = |value: f32, of: f32| DefiniteLength::Fraction(value / of);
+            let overflowed = div()
+                .absolute()
+                .left(fraction(viewport.offset.0, w))
+                .top(fraction(viewport.offset.1, h))
+                .w(fraction(viewport.size.0, w))
+                .h(fraction(viewport.size.1, h))
+                .child(img(ImageSource::Render(image)).object_fit(ObjectFit::Fill).size_full());
+            return wrapper.child(overflowed).into_any_element();
+        }
         if images.len() > 1 {
             // Stacked in drawing order, each the size of the box.
             let props = &self.tree.get(id).props;
