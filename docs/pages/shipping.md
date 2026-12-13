@@ -60,7 +60,7 @@ cargo build --locked --release --bin gpuijs
 ./scripts/pack-windows.ps1
 ```
 
-The Windows CI job runs these checks. The script packs both npm tarballs into `target/windows-pack`, installs a Vue app in a temporary directory using the local tarballs and checks the packaged host against the compiled executable. It prints the app directory. The Windows platform tarball is the release artifact. Publish it at the version named in the core optional dependencies before releasing core.
+The Windows CI job runs these checks for x64 and also cross-builds and packs the ARM64 host artifact. The script packs both npm tarballs into `target/windows-pack`, installs a Vue app in a temporary directory using the local tarballs and checks the packaged host against the compiled executable. It prints the app directory. The Windows platform tarballs are the release artifacts. Publish them at the version named in the core optional dependencies before releasing core.
 
 For the ARM64 host package, initialize the x64-to-ARM64 MSVC environment, put LLVM `clang` first on `PATH`, build the target, then run the packer in ARM64 mode:
 

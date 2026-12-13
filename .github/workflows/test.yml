@@ -62,6 +62,18 @@ jobs:
           name: win32-x64
           path: target/windows-pack/gpuijs-win32-x64-*.tgz
           if-no-files-found: error
+      - run: rustup target add aarch64-pc-windows-msvc
+      - name: Build the Windows ARM64 host
+        shell: cmd
+        run: scripts\build-windows-arm64.cmd
+      - name: Pack the Windows ARM64 npm host
+        shell: pwsh
+        run: ./scripts/pack-windows.ps1 -Arch arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win32-arm64
+          path: target/windows-pack/gpuijs-win32-arm64-*.tgz
+          if-no-files-found: error
 
   linux:
     runs-on: ubuntu-24.04
