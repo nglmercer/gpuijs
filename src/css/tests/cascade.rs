@@ -133,7 +133,10 @@ fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
     assert!(c.overflow.iter().all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Visible));
 
     assert!(!inner(".x { overflow: revert }", "x").overflow_declared);
-    assert!(!inner(":root { --svg-overflow: revert } .x { overflow: var(--svg-overflow) }", "x").overflow_declared);
+    assert!(inner(":root { --svg-overflow: revert } .x { overflow: var(--svg-overflow) }", "x").overflow_declared);
+    let c = inner(":root { --svg-overflow: revert } .x { overflow: var(--svg-overflow, visible) }", "x");
+    assert!(c.overflow_declared);
+    assert!(c.overflow.iter().all(|o| *o == lightningcss::properties::overflow::OverflowKeyword::Visible));
     assert!(!inner(".x { overflow: visible; overflow: revert }", "x").overflow_declared);
     assert!(inner(".x { overflow: revert; overflow: visible }", "x").overflow_declared);
     assert!(inner(".x { overflow: initial }", "x").overflow_declared);

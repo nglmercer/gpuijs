@@ -66,9 +66,10 @@ impl Walk<'_> {
                     raw.remove(name);
                     Rc::make_mut(&mut vars).remove(name);
                 }
-                // For an inherited custom property both keywords select the parent's already
-                // computed value; for a non-inherited one there was no inherited value anyway.
-                "inherit" | "unset" => {
+                // For an inherited custom property these keywords select the parent's already
+                // computed value (with no author custom property below `revert`); for a
+                // non-inherited one there was no inherited value anyway.
+                "inherit" | "unset" | "revert" => {
                     raw.remove(name);
                 }
                 _ => {
