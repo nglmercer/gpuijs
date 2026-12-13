@@ -135,6 +135,7 @@ pub struct Computed {
     pub hover: Option<Box<StateStyle>>,
     pub active: Option<Box<StateStyle>>,
     pub active_focus: Option<Box<StateStyle>>,
+    pub active_focus_visible: Option<Box<StateStyle>>,
     pub focus: Option<Box<StateStyle>>,
     /// Hovered while focused; only computed when both states have rules.
     pub hover_focus: Option<Box<StateStyle>>,
@@ -1044,7 +1045,9 @@ impl Walk<'_> {
             true => with_state(HOVER | FOCUS).map(state_style),
             false => None,
         };
-        let focus_visible = match stateful.iter().any(|e| e.states & FOCUS_VISIBLE != 0) {
+        let has_active = stateful.iter().any(|e| e.states & ACTIVE != 0);
+        let has_focus_visible = stateful.iter().any(|e| e.states & FOCUS_VISIBLE != 0);
+        let focus_visible = match has_focus_visible {
             true => with_state(FOCUS | FOCUS_VISIBLE).map(state_style),
             false => None,
         };
@@ -1068,8 +1071,12 @@ impl Walk<'_> {
             overflow_cascade,
             hover,
             active: with_state(HOVER | ACTIVE).map(state_style),
-            active_focus: stateful.iter().any(|e| e.states & ACTIVE != 0)
+            active_focus: has_active
                 .then(|| with_state(HOVER | ACTIVE | FOCUS))
+                .flatten()
+                .map(state_style),
+            active_focus_visible: (has_active && has_focus_visible)
+                .then(|| with_state(HOVER | ACTIVE | FOCUS | FOCUS_VISIBLE))
                 .flatten()
                 .map(state_style),
             focus,

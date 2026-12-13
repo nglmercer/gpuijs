@@ -98,12 +98,19 @@ impl Root {
                 let overflow = idle.map_or(c.overflow_cascade, |style| style.overflow);
                 pressed.is_some_and(|pressed| pressed.overflow != overflow)
             };
+            let hovered_focus = c.hover_focus.as_deref().or(c.focus.as_deref()).or(c.hover.as_deref());
             differs(c.active.as_deref(), c.hover.as_deref())
-                || differs(c.active_focus.as_deref(), c.hover_focus.as_deref().or(c.focus.as_deref()).or(c.hover.as_deref()))
+                || differs(c.active_focus.as_deref(), hovered_focus)
+                || differs(c.active_focus_visible.as_deref(), c.focus_visible.as_deref().or(hovered_focus))
         }))
     }
 
     pub(super) fn focused_press_style<'a>(&self, id: u64, c: &'a Computed) -> Option<&'a StateStyle> {
+        if let Some(pressed) = c.active_focus_visible.as_deref()
+            && self.has_visible_focus(id)
+        {
+            return Some(pressed);
+        }
         let pressed = c.active_focus.as_deref()?;
         (self.states.get(&id).is_some_and(|s| s.focused) || self.focus_inside(id)).then_some(pressed)
     }

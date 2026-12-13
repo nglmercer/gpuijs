@@ -262,13 +262,9 @@ impl Root {
             .as_ref()
             .filter(|(g, _)| self.states.get(g).is_some_and(|s| s.hovered));
         let focused = state.is_some_and(|s| s.focused);
-        // A text field or editing host retains its focus indication during pointer use.
         // shortcut: hover styles don't combine with `:focus-visible` ones; the latter win.
-        if focused
-            && let Some(style) = c.focus_visible.as_deref()
-            && (!self.reported.pointer_focus.get()
-                || self.inputs.contains_key(&id)
-                || self.is_editing_host(id))
+        if let Some(style) = c.focus_visible.as_deref()
+            && self.has_visible_focus(id)
         {
             return Some(style);
         }
@@ -285,6 +281,14 @@ impl Root {
             (true, false) => c.hover.as_deref(),
             (false, false) => group.map(|(_, style)| &**style),
         }
+    }
+
+    pub(super) fn has_visible_focus(&self, id: u64) -> bool {
+        // A text field or editing host retains its focus indication during pointer use.
+        self.states.get(&id).is_some_and(|s| s.focused)
+            && (!self.reported.pointer_focus.get()
+                || self.inputs.contains_key(&id)
+                || self.is_editing_host(id))
     }
 
     /// Whether something inside `id` has focus.

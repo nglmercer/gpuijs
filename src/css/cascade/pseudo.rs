@@ -28,6 +28,7 @@ pub(super) fn generated(c: Cascaded) -> Computed {
         hover: None,
         active: None,
         active_focus: None,
+        active_focus_visible: None,
         focus: None,
         hover_focus: None,
         focus_visible: None,
