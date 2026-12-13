@@ -91,8 +91,18 @@ async function captureDemo(child: Bun.Subprocess) {
       assert.equal((await query(bench, field))?.value, "");
       await type("midi");
       await inject({ kind: "key", text: "enter" });
-      assert.match((await query(bench, "li", 2))?.text ?? "", /^midi/);
-      assert.equal((await query(bench, field))?.value, "");
+      // An input acknowledgement arrives before Vue's updated list can reach the host.
+      const commitDeadline = Date.now() + 5000;
+      let addedTodo = "";
+      let draftValue: string | null | undefined;
+      do {
+        addedTodo = (await query(bench, "li", 2))?.text ?? "";
+        draftValue = (await query(bench, field))?.value;
+        if (/^midi/.test(addedTodo) && draftValue === "") break;
+        await Bun.sleep(50);
+      } while (Date.now() < commitDeadline);
+      assert.match(addedTodo, /^midi/);
+      assert.equal(draftValue, "");
       return { viewport: [size.width, size.height], heading: title.text, firstTodo: firstTodo!.text };
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ECONNREFUSED") throw error;
