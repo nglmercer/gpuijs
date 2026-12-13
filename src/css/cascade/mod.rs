@@ -15,6 +15,7 @@ use gpui::{
     AlignItems, FlexDirection, Hsla, Rgba, StyleRefinement, TextStyleRefinement, black, white,
 };
 use lightningcss::declaration::DeclarationBlock;
+use lightningcss::properties::Property;
 use pseudo::generated;
 
 use crate::css::props::{
@@ -68,6 +69,9 @@ pub struct WebkitScrollbar {
 pub struct Computed {
     pub disp: Disp,
     pub overflow: [lightningcss::properties::overflow::OverflowKeyword; 2],
+    /// Whether the cascade contained any overflow declaration (needed for SVG, whose UA default
+    /// is hidden even though CSS's initial value is visible).
+    pub overflow_declared: bool,
     pub smooth_scroll: bool,
     pub zoom: f32,
     pub base: StyleRefinement,
@@ -861,6 +865,21 @@ impl Walk<'_> {
         });
 
         let dimensions = presentational::ImageDimensions::from_node(node);
+        let overflow_declared = {
+            let is_overflow = |p: &Property<'static>| {
+                matches!(
+                    p,
+                    Property::Overflow(_) | Property::OverflowX(_) | Property::OverflowY(_)
+                )
+            };
+            base.iter().any(|e| {
+                let rule = &self.sheet.rules[e.rule];
+                rule.decls.iter().any(&is_overflow) || rule.important.iter().any(&is_overflow)
+            }) || inline.as_deref().is_some_and(|block| {
+                block.declarations.iter().any(&is_overflow)
+                    || block.important_declarations.iter().any(&is_overflow)
+            })
+        };
         let cascade = |entries: &[&Entry]| {
             let mut values = self.memo_cascade(entries, &inline, parent);
             if let Some(dimensions) = &dimensions {
@@ -1016,6 +1035,7 @@ impl Walk<'_> {
             backdrop: inherited.backdrop,
             disp,
             overflow,
+            overflow_declared,
             hover,
             active: with_state(HOVER | ACTIVE).map(|c| Box::new(c.style)),
             focus,

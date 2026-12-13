@@ -119,6 +119,17 @@ fn inline_style_vs_important() {
 }
 
 #[test]
+fn overflow_declaration_is_tracked_separately_from_its_initial_value() {
+    assert!(!inner("", "x").overflow_declared);
+    assert!(inner(".x { overflow: visible }", "x").overflow_declared);
+    assert!(inner(".x { overflow-x: hidden }", "x").overflow_declared);
+    let c = styles("", "", "x", Some("overflow: visible"), WIDE)
+        .remove(&3)
+        .unwrap();
+    assert!(c.overflow_declared);
+}
+
+#[test]
 fn vars_inherit_fallback_and_calc() {
     let css = ":root { --s: 0.25rem } .p { padding-bottom: calc(var(--s) * 4); margin-top: var(--missing, 3px) }";
     let c = inner(css, "p");

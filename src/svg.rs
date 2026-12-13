@@ -37,10 +37,96 @@ pub fn markup(
     (size, css_size): ((f32, f32), (f32, f32)),
     font: Option<&str>,
 ) -> String {
+    markup_impl(tree, id, paints_of, (size, css_size), font, false)
+}
+
+fn markup_impl(
+    tree: &Tree,
+    id: u64,
+    paints_of: &dyn Fn(u64) -> Option<Paints>,
+    (size, css_size): ((f32, f32), (f32, f32)),
+    font: Option<&str>,
+    overflow_visible: bool,
+) -> String {
     let mut out = String::new();
-    let root = Root { size, css_size, font };
+    let root = Root {
+        size,
+        css_size,
+        font,
+        overflow_visible,
+    };
     write_node(tree, id, Some(&root), paints_of, &mut out);
     out
+}
+
+/// The `<svg>` as a nested drawing inside an expanded overflow viewport (see
+/// `expand_overflow`). Its logical size is the element's CSS size, since the outer viewport's
+/// user unit is one CSS px.
+pub fn overflow_inner_markup(
+    tree: &Tree,
+    id: u64,
+    paints_of: &dyn Fn(u64) -> Option<Paints>,
+    css_size: (f32, f32),
+    font: Option<&str>,
+) -> String {
+    markup_impl(tree, id, paints_of, (css_size, css_size), font, true)
+}
+
+/// An expanded raster viewport for an `overflow: visible` SVG: final markup, the viewport's
+/// logical size, and its top-left corner relative to the element's layout box.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OverflowViewport {
+    pub markup: String,
+    pub size: (f32, f32),
+    pub offset: (f32, f32),
+}
+
+/// Wrap `inner` in a viewport covering the drawing's stroke/filter bounds when they escape the
+/// element's `w`×`h` CSS box. `k` is the device scale the final image is rasterized at.
+///
+/// Browsers let an overflow-visible SVG's descendants paint outside its layout box. Rasterizing
+/// the root directly at that box clips them instead, so the drawing is nested unchanged inside
+/// an outer SVG whose viewBox uses CSS px around those bounds.
+pub fn expand_overflow(inner: &str, (w, h): (f32, f32), k: f32) -> Option<OverflowViewport> {
+    let tree = usvg::Tree::from_str(inner, &usvg::Options::default()).ok()?;
+    if !tree.root().has_children() {
+        return None;
+    }
+    let bbox = tree.root().abs_layer_bounding_box();
+    let pad = 1.0;
+    let x0 = bbox.x().floor() - pad;
+    let y0 = bbox.y().floor() - pad;
+    let x1 = bbox.right().ceil() + pad;
+    let y1 = bbox.bottom().ceil() + pad;
+    if x0 >= 0.0 && y0 >= 0.0 && x1 <= w && y1 <= h {
+        return None;
+    }
+    let (width, height) = (x1 - x0, y1 - y0);
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    // A malformed or pathological drawing can ask for unbounded memory. Keep the normal clipped
+    // rendering then rather than making one SVG allocate a huge texture.
+    const MAX_SIDE: f32 = 8192.0;
+    if width * k > MAX_SIDE || height * k > MAX_SIDE {
+        crate::css::warn_once("overflowing svg drawing is too large to rasterize");
+        return None;
+    }
+    let markup = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{}" height="{}" viewBox="{} {} {} {}">{}</svg>"#,
+        width * k,
+        height * k,
+        x0,
+        y0,
+        width,
+        height,
+        inner
+    );
+    Some(OverflowViewport {
+        markup,
+        size: (width, height),
+        offset: (x0, y0),
+    })
 }
 
 /// A big `<svg>`'s markup in pieces, for drawing it in stacked layers that are cached apart: a
@@ -93,6 +179,7 @@ pub fn parts(
         size,
         css_size,
         font,
+        overflow_visible: false,
     };
     let mut open = String::new();
     write_open(tree, id, Some(&root), paints_of, &mut open)?;
@@ -138,6 +225,7 @@ struct Root<'a> {
     /// The box in CSS px: the user space of an svg without a `viewBox` (ApexCharts draws in px).
     css_size: (f32, f32),
     font: Option<&'a str>,
+    overflow_visible: bool,
 }
 
 fn css_rgba(color: Hsla) -> String {
@@ -241,6 +329,10 @@ fn write_open<'t>(
     for (name, value) in paints.iter().flat_map(|p| &p.presentation) {
         attrs.retain(|(k, _)| k != name);
         attrs.push((name, value.clone()));
+    }
+    if root.is_some_and(|r| r.overflow_visible) {
+        attrs.retain(|(k, _)| *k != "overflow");
+        attrs.push(("overflow", "visible".to_owned()));
     }
     attrs.sort(); // Stable markup, so the rasterized image is cached across renders.
     let tag = svg_tag(&node.tag);
@@ -423,6 +515,22 @@ mod tests {
         tree.apply(el(8, "use", &[("href", "#c")]));
         tree.apply(Op::Append(2, 8));
         assert!(super::parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).is_none());
+    }
+
+    #[test]
+    fn overflow_viewport_expands_only_outside_geometry() {
+        let inside = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect x="1" y="1" width="2" height="2" fill="red"></rect></svg>"#;
+        assert!(expand_overflow(inside, (10.0, 10.0), 2.0).is_none());
+
+        let outside = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1" viewBox="0 0 1 1" overflow="visible"><path d="M-10 -10L100 100" stroke="black" fill="none"></path></svg>"#;
+        let viewport = expand_overflow(outside, (1.0, 1.0), 2.0).unwrap();
+        assert!(viewport.offset.0 < -10.0, "{viewport:?}");
+        assert!(viewport.offset.1 < -10.0, "{viewport:?}");
+        assert!(viewport.size.0 > 100.0, "{viewport:?}");
+        assert!(viewport.size.1 > 100.0, "{viewport:?}");
+        assert!(viewport.markup.contains("overflow=\"visible\""));
+        assert!(viewport.markup.contains("viewBox=\"-"));
+        assert!(viewport.markup.contains("<svg"));
     }
 
     #[test]

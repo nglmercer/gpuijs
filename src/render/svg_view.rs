@@ -8,6 +8,8 @@ use gpui::{
     Window, canvas, div, img, px,
 };
 
+use lightningcss::properties::overflow::OverflowKeyword;
+
 use crate::css::cascade::Computed;
 use crate::css::props::{Disp, REM};
 use crate::css::warn_once;
@@ -86,6 +88,28 @@ fn identity_transform(style: &StyleRefinement) -> bool {
 }
 
 impl Root {
+    /// The expanded viewport for this inner SVG markup, parsed once until the markup, logical
+    /// size or device scale changes.
+    fn overflow_viewport(
+        &self,
+        id: u64,
+        inner: &str,
+        css_size: (f32, f32),
+        scale: f32,
+    ) -> Option<svg::OverflowViewport> {
+        let key = (inner.to_owned(), css_size, scale);
+        if let Some((old, viewport)) = self.svg_overflow.borrow().get(&id)
+            && *old == key
+        {
+            return viewport.clone();
+        }
+        let viewport = svg::expand_overflow(inner, css_size, scale);
+        self.svg_overflow
+            .borrow_mut()
+            .insert(id, (key, viewport.clone()));
+        viewport
+    }
+
     /// An inline `<svg>`, rasterized at the window's scale so it stays sharp.
     pub(super) fn svg(&self, id: u64, c: &Computed) -> AnyElement {
         let px_of = |l: Option<Length>| match l {
@@ -139,13 +163,37 @@ impl Root {
         let style = self.shown(id, c);
         let sizes = ((w * k, h * k), (w, h));
         let font = font.as_ref().map(|f| f.as_ref());
+        // `overflow: visible` SVG content can escape the element's layout box. Expand the raster
+        // viewport around the drawing bounds then; hit testing and layout still use the DOM box.
+        // An outer SVG's UA overflow is hidden; expanding every drawing whose geometry exceeds
+        // its viewport would invert that. Only an explicit overflow declaration (or presentation
+        // attribute) opting back into visible overflow gets the expanded raster viewport.
+        let overflow_declared = c.overflow_declared
+            || self
+                .tree
+                .get(id)
+                .props
+                .attrs
+                .get("overflow")
+                .is_some_and(|v| v.trim().eq_ignore_ascii_case("visible"));
+        let overflow = (overflow_declared
+            && c.overflow.iter().all(|o| *o == OverflowKeyword::Visible))
+        .then(|| {
+            let inner = svg::overflow_inner_markup(&self.tree, id, &paints_of, (w, h), font);
+            self.overflow_viewport(id, &inner, (w, h), k)
+        })
+        .flatten();
         // A big plain drawing is drawn in layers, so what changes is redrawn without the rest.
-        let layers = match (w * h > SVG_SYNC_AREA)
-            .then(|| svg::parts(&self.tree, id, &paints_of, sizes, font))
-            .flatten()
-        {
-            Some(parts) => self.svg_layers(&parts),
-            None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
+        // Overflow expansion is one layer: each part can extend over a different outside region.
+        let layers = match &overflow {
+            Some(viewport) => vec![viewport.markup.clone()],
+            None => match (w * h > SVG_SYNC_AREA)
+                .then(|| svg::parts(&self.tree, id, &paints_of, sizes, font))
+                .flatten()
+            {
+                Some(parts) => self.svg_layers(&parts),
+                None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
+            },
         };
         // Nothing to draw (a chart before it's measured, a hidden root): the box keeps its place,
         // events and size reports.
@@ -221,6 +269,29 @@ impl Root {
         let Some(image) = images.first().cloned() else {
             return empty();
         };
+        if let Some(viewport) = overflow {
+            let props = &self.tree.get(id).props;
+            let mut wrapper = match props.measure || !props.events.is_empty() {
+                true => self.boxed(id, c),
+                false => {
+                    let mut plain = div().id(("svg", id));
+                    if !c.no_pointer {
+                        plain = plain.hitbox_tag(id);
+                    }
+                    *plain.style() = style.clone();
+                    plain
+                }
+            };
+            wrapper.style().size.width.get_or_insert(px(w).into());
+            wrapper.style().size.height.get_or_insert(px(h).into());
+            let overflowed = img(ImageSource::Render(image))
+                .absolute()
+                .left(px(viewport.offset.0))
+                .top(px(viewport.offset.1))
+                .w(px(viewport.size.0))
+                .h(px(viewport.size.1));
+            return wrapper.child(overflowed).into_any_element();
+        }
         if images.len() > 1 {
             // Stacked in drawing order, each the size of the box.
             let props = &self.tree.get(id).props;

@@ -251,6 +251,7 @@ impl Root {
                     self.svg_shown.get_mut().remove(id);
                     self.svg_parts.get_mut().remove(id);
                     self.svg_changed.get_mut().remove(id);
+                    self.svg_overflow.get_mut().remove(id);
                     self.media.remove(id);
                     self.stale_images.extend(self.canvases.remove(id));
                 }

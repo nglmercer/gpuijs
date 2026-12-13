@@ -153,6 +153,8 @@ pub struct Root {
     svg_drawing: RefCell<IdSet>,
     /// A big drawing's top-level parts: a hash of each one's markup and when it last changed.
     svg_parts: RefCell<IdMap<(u64, Option<Instant>)>>,
+    /// Expanded overflow viewports by the inner SVG markup, logical size and scale that made them.
+    svg_overflow: RefCell<IdMap<((String, (f32, f32), f32), Option<crate::svg::OverflowViewport>)>>,
     frame: Cell<u64>,
     /// resvg's font database is loaded, so SVGs with text can be drawn without blocking.
     svg_fonts_ready: bool,
@@ -605,6 +607,7 @@ impl Root {
             svg_jobs: RefCell::default(),
             svg_drawing: RefCell::default(),
             svg_parts: RefCell::default(),
+            svg_overflow: RefCell::default(),
             frame: Cell::new(0),
             svg_fonts_ready: false,
             scale: Rc::new(Cell::new(1.0)),
