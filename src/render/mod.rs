@@ -363,6 +363,19 @@ impl Render for Root {
 }
 
 impl Root {
+    /// Dispatch queued input one event at a time. The deferred flush runs after the document
+    /// fallback for the input just dispatched, so `bridge.unsettled` is accurate even when the
+    /// input's JS event is itself deferred to the end of the effect cycle.
+    fn flush_deferred_input(this: &WeakEntity<Self>, window: &mut Window, cx: &mut gpui::App) {
+        let busy = this.upgrade().is_some_and(|root| root.read(cx).bridge.unsettled());
+        if busy || !window.has_deferred_input() {
+            return;
+        }
+        window.dispatch_deferred_input(cx);
+        let this = this.clone();
+        window.defer(cx, move |window, cx| Self::flush_deferred_input(&this, window, cx));
+    }
+
     pub fn new(
         bridge: Bridge,
         sync_pipe: crate::ipc::IpcStream,
@@ -374,7 +387,12 @@ impl Root {
         let opened = Instant::now();
         let window = native_window.window_handle();
         let root = cx.weak_entity();
+        native_window.set_input_busy(bridge.unsettled_state());
         native_window.on_before_discrete_input(move |window, cx| {
+            if root.upgrade().is_some_and(|root| root.read(cx).bridge.unsettled()) {
+                window.defer_discrete_input();
+                return;
+            }
             if window.needs_draw() || root.upgrade().is_some_and(|root| root.read(cx).dirty) {
                 window.draw_settled(cx).clear();
             }
@@ -446,7 +464,12 @@ impl Root {
                     if matches!(queued, Some(Msg::Commit { .. } | Msg::Settled)) {
                         continue;
                     }
-                    let _ = cx.update_window(window, |_, window, cx| window.draw_and_present_now(cx));
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        window.draw_and_present_now(cx);
+                        // Input that arrived while JS was busy now hits the frame its settlement
+                        // produced.
+                        Self::flush_deferred_input(&this, window, cx);
+                    });
                     continue;
                 }
                 // JS often reads layout right after a commit. A display refresh drawing the commit
@@ -470,6 +493,9 @@ impl Root {
                             if window.is_window_visible() {
                                 window.draw_and_present_now(cx);
                             }
+                            // A settled input can be followed by the commits it produced. Once
+                            // those are applied and drawn, queued input can hit their layout.
+                            Self::flush_deferred_input(&this, window, cx);
                         });
                     }
                 }

@@ -96,6 +96,11 @@ impl Bridge {
         self.1.get()
     }
 
+    /// The settlement flag shared with the window, so platform input can queue behind JS.
+    pub(super) fn unsettled_state(&self) -> Rc<Cell<bool>> {
+        self.1.clone()
+    }
+
     pub(super) fn settled(&self) {
         self.1.set(false);
     }

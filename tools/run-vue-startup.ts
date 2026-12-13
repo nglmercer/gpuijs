@@ -82,13 +82,27 @@ async function captureDemo(child: Bun.Subprocess) {
       const type = async (word: string) => {
         for (const text of word) await inject({ kind: "key", text });
       };
+      const waitForValue = async (expected: string) => {
+        const deadline = Date.now() + 4000;
+        let value = (await query(bench, field))?.value;
+        while (value !== expected && Date.now() < deadline) {
+          await Bun.sleep(50);
+          value = (await query(bench, field))?.value;
+        }
+        assert.equal(value, expected);
+      };
       await inject({ kind: "click", x: draft.x + draft.width / 2, y: draft.y + draft.height / 2 });
       await type("midi");
-      assert.equal((await query(bench, field))?.value, "midi");
+      await waitForValue("midi");
       const modifiers = process.platform === "darwin" ? { platform: true } : { control: true };
       await inject({ kind: "key", text: "a", modifiers });
+      // A modified shortcut must select the draft without inserting its key character;
+      // the next typed character then replaces the whole selection.
+      await type("x");
+      await waitForValue("x");
+      await inject({ kind: "key", text: "a", modifiers });
       await inject({ kind: "key", text: "backspace" });
-      assert.equal((await query(bench, field))?.value, "");
+      await waitForValue("");
       await type("midi");
       await inject({ kind: "key", text: "enter" });
       // An input acknowledgement arrives before Vue's updated list can reach the host.

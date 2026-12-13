@@ -495,7 +495,12 @@ pub fn inject(
                 }),
                 cx,
             );
-            if let (Some(field), Some(text)) = (focused, insertion) {
+            // When the press itself queued behind JS, its platform text insertion is queued with
+            // it and replayed on dispatch. Inserting here as well would type the character twice.
+            let keydown_queued = window.has_deferred_input();
+            if let (Some(field), Some(text)) = (focused, insertion)
+                && !keydown_queued
+            {
                 field.update(cx, |field, cx| {
                     field.replace_text_in_range(None, text, window, cx)
                 });
