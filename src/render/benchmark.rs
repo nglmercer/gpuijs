@@ -205,6 +205,7 @@ impl Root {
             "frame": self.frame.get(),
             "window": window_metrics(window),
             "windowActive": window.is_window_active(),
+            "windowShown": window.is_window_shown(),
             "windowHovered": window.is_window_hovered(),
             "pointer": [f32::from(pointer.x), f32::from(pointer.y)],
             "hit": position.and_then(|position| window.hitbox_tag_at(position)).map(describe),

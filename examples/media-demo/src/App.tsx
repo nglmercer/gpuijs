@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { Window } from "@gpuijs/core/react"
 import { Chart, registerables } from "chart.js"
 
 Chart.register(...registerables)
@@ -6,6 +7,7 @@ Chart.register(...registerables)
 export function App() {
   return (
     <div className="page">
+      <WindowCard />
       <CanvasCard />
       <VideoCard />
       <AudioCard />
@@ -82,25 +84,30 @@ function useLog() {
 function VideoCard() {
   const video = useRef<HTMLVideoElement>(null)
   const [time, setTime] = useState(0)
+  const [mounted, setMounted] = useState(true)
   const [log, add] = useLog()
   return (
     <section className="card">
       <h2>Video</h2>
       <div className="row">
-        <video
-          ref={video}
-          src="/clip.mp4"
-          width={480}
-          controls
-          autoPlay
-          muted
-          loop
-          onLoadedMetadata={(e) => add(`loadedmetadata ${e.currentTarget.duration.toFixed(2)}s ${e.currentTarget.videoWidth}×${e.currentTarget.videoHeight}`)}
-          onPlay={() => add("play")}
-          onPause={() => add("pause")}
-          onSeeked={() => add("seeked")}
-          onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
-        />
+        {mounted ? (
+          <video
+            ref={video}
+            src="/clip.mp4"
+            width={480}
+            controls
+            autoPlay
+            muted
+            loop
+            onLoadedMetadata={(e) => add(`loadedmetadata ${e.currentTarget.duration.toFixed(2)}s ${e.currentTarget.videoWidth}×${e.currentTarget.videoHeight}`)}
+            onPlay={() => add("play")}
+            onPause={() => add("pause")}
+            onSeeked={() => add("seeked")}
+            onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+          />
+        ) : (
+          <div className="video-unmounted">video unmounted</div>
+        )}
         <div className="log">
           {log.map((l, i) => (
             <div key={i}>{l}</div>
@@ -113,7 +120,44 @@ function VideoCard() {
         <button onClick={() => (video.current!.currentTime = 3)}>currentTime = 3</button>
         <button onClick={() => (video.current!.muted = !video.current!.muted)}>toggle muted</button>
         <button onClick={() => (video.current!.playbackRate = video.current!.playbackRate === 1 ? 2 : 1)}>1× / 2×</button>
+        <button className="video-unmount" onClick={() => setMounted(false)}>unmount video</button>
+        <button className="video-remount" onClick={() => setMounted(true)}>remount video</button>
         <span>{time.toFixed(2)}s</span>
+      </div>
+    </section>
+  )
+}
+
+function WindowCard() {
+  const nativeWindow = () => Window.getAllWindows()[0]
+  return (
+    <section className="card">
+      <h2>Window</h2>
+      <div className="bar">
+        <button className="window-resize-small" onClick={() => nativeWindow()?.setSize(760, 560)}>resize 760×560</button>
+        <button className="window-resize-large" onClick={() => nativeWindow()?.setSize(1100, 900)}>resize 1100×900</button>
+        <button
+          className="window-hide"
+          onClick={() => {
+            const win = nativeWindow()
+            win?.hide()
+            setTimeout(() => {
+              win?.show()
+              win?.focus()
+            }, 4000)
+          }}
+        >
+          hide briefly
+        </button>
+        <button
+          className="window-restore-focus"
+          onClick={() => {
+            nativeWindow()?.restore()
+            nativeWindow()?.focus()
+          }}
+        >
+          restore + focus
+        </button>
       </div>
     </section>
   )
