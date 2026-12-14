@@ -582,6 +582,7 @@ struct ProbeDisposition {
 struct ProbeFormat {
     duration: Option<String>,
     start_time: Option<String>,
+    format_name: Option<String>,
 }
 
 fn ffmpeg() -> String {
@@ -618,7 +619,7 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
-        .arg("stream=codec_type,width,height,avg_frame_rate,duration,start_time:stream_disposition=attached_pic:format=duration,start_time")
+        .arg("stream=codec_type,width,height,avg_frame_rate,duration,start_time:stream_disposition=attached_pic:format=duration,start_time,format_name")
         .arg("-of")
         .arg("json")
         .arg(src)
@@ -675,18 +676,29 @@ fn probe(src: &str) -> Result<Metadata> {
         .chain(audio)
         .filter_map(|stream| seconds(stream.start_time.as_deref()))
         .reduce(f64::min);
-    let container_start = seconds(
-        probe
-            .format
-            .as_ref()
-            .and_then(|format| format.start_time.as_deref()),
-    )
-    .or(stream_start)
-    .unwrap_or(0.0)
-    .max(0.0);
-    // Container timestamps are not necessarily zero-based. MPEG-TS often starts
-    // every stream near 1.4s; only a stream's offset relative to the container
-    // start is an actual lead-in in the media timeline.
+    let format_name = probe
+        .format
+        .as_ref()
+        .and_then(|format| format.format_name.as_deref())
+        .unwrap_or("");
+    // MPEG-TS timestamps are clock offsets rather than authored presentation
+    // lead-in, so normalize them to the earliest stream timestamp. Do not apply
+    // that normalization to MP4/Mov: there a positive start can come from an
+    // empty edit, which is authored silence even when the container start time
+    // is the same as the first media timestamp.
+    let container_start = if format_name.split(',').any(|name| name.contains("mpegts")) {
+        seconds(
+            probe
+                .format
+                .as_ref()
+                .and_then(|format| format.start_time.as_deref()),
+        )
+        .or(stream_start)
+        .unwrap_or(0.0)
+        .max(0.0)
+    } else {
+        0.0
+    };
     let audio_start = audio
         .and_then(|audio| seconds(audio.start_time.as_deref()))
         .map(|start| (start - container_start).max(0.0))
@@ -1488,6 +1500,32 @@ mod tests {
         Some(path)
     }
 
+    fn test_delayed_audio_only_mp4() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg MP4 empty-edit test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-itsoffset")
+            .arg("0.7")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1.2")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
     #[test]
     fn ffmpeg_player_loads_metadata_and_a_frame() {
         let _audio_guard = audio_test_guard();
@@ -1634,6 +1672,21 @@ mod tests {
         assert!(
             metadata.audio_start > 0.45 && metadata.audio_start < 0.9,
             "audio_start {}",
+            metadata.audio_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_probe_preserves_mp4_empty_edit_audio_lead_in() {
+        let Some(path) = test_delayed_audio_only_mp4() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio);
+        assert!(
+            metadata.audio_start > 0.45 && metadata.audio_start < 0.9,
+            "MP4 empty-edit lead-in was erased: {}",
             metadata.audio_start
         );
         remove_test_file(&path);
