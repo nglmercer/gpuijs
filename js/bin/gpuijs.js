@@ -207,6 +207,7 @@ function copyNativeAddons(resources) {
     if (existsSync(data)) icuData.add(data);
   }
   for (const data of icuData) cpSync(data, path.join(resources, path.basename(data)));
+  return addons;
 }
 
 // 3. `build`: <Name>.app with the release host as its executable and, in Resources, the bundle
@@ -442,7 +443,7 @@ async function packageMacApp() {
   run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) aren't embedded by this second compile: they
   // ship beside it, and js/src/env/media.ts finds Skia's there.
-  copyNativeAddons(resources);
+  const addons = copyNativeAddons(resources);
   if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
   if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
   await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
