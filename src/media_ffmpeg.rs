@@ -1211,17 +1211,6 @@ impl Player {
         self.poll_audio_pending();
         if !self.ready {
             if self.metadata.is_none() {
-                // A wedged ffprobe (observed under WSL when spawned from a busy multi-threaded
-                // host) must not hang the player forever: report an error after a generous timeout.
-                const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
-                if self.probe_started_at.is_some_and(|start| start.elapsed() > PROBE_TIMEOUT) {
-                    self.probing = None;
-                    self.probe_started_at = None;
-                    self.failed = true;
-                    eprintln!("[gpuijs] media probe timed out for {}", self.src);
-                    events.push(json!({ "event": "error" }));
-                    return false;
-                }
                 let result = match self.probing.as_ref() {
                     Some(probing) => probing.try_recv(),
                     None => {
@@ -1263,7 +1252,22 @@ impl Player {
                         events.push(json!({ "event": "error" }));
                         return false;
                     }
-                    Err(TryRecvError::Empty) => return true,
+                    Err(TryRecvError::Empty) => {
+                        // A wedged ffprobe (observed under WSL when spawned from a busy
+                        // multi-threaded host) must not hang the player forever. Only apply
+                        // the deadline when no result is waiting; a probe that completed
+                        // past the deadline still has a valid result to use.
+                        const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+                        if self.probe_started_at.is_some_and(|start| start.elapsed() > PROBE_TIMEOUT) {
+                            self.probing = None;
+                            self.probe_started_at = None;
+                            self.failed = true;
+                            eprintln!("[gpuijs] media probe timed out for {}", self.src);
+                            events.push(json!({ "event": "error" }));
+                            return false;
+                        }
+                        return true;
+                    }
                     Err(TryRecvError::Disconnected) => {
                         self.probing = None;
                         self.probe_started_at = None;
