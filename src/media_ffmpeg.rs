@@ -71,6 +71,9 @@ struct Metadata {
     duration: f64,
     has_video: bool,
     has_audio: bool,
+    /// Media time at which the first video stream starts. Raw video carries no
+    /// timestamps, so the playback path has to honor this lead-in itself.
+    video_start: f64,
     /// Media time at which the first audio stream starts. Raw PCM carries no
     /// timestamps, so the decoder path has to restore this lead-in itself.
     audio_start: f64,
@@ -702,10 +705,14 @@ fn probe(src: &str) -> Result<Metadata> {
     } else {
         0.0
     };
-    let audio_start = audio
-        .and_then(|audio| seconds(audio.start_time.as_deref()))
-        .map(|start| (start - container_start).max(0.0))
-        .unwrap_or(0.0);
+    let media_start = |stream: Option<&ProbeStream>| {
+        stream
+            .and_then(|stream| seconds(stream.start_time.as_deref()))
+            .map(|start| (start - container_start).max(0.0))
+            .unwrap_or(0.0)
+    };
+    let video_start = media_start(video);
+    let audio_start = media_start(audio);
     Ok(Metadata {
         width,
         height,
@@ -713,6 +720,7 @@ fn probe(src: &str) -> Result<Metadata> {
         duration,
         has_video: video.is_some(),
         has_audio: audio.is_some(),
+        video_start,
         audio_start,
     })
 }
@@ -778,7 +786,10 @@ impl Decoder {
         Ok(Decoder {
             child,
             rx,
-            start,
+            // FFmpeg can only emit the first frame once the stream reaches its
+            // authored start, even when playback begins earlier in the media
+            // timeline.
+            start: start.max(metadata.video_start),
             fps: metadata.fps,
             next_index: 0,
             eof: false,
@@ -1122,6 +1133,13 @@ impl Player {
         let Some(decoder) = &mut self.decoder else {
             return;
         };
+        if now < decoder.start {
+            // A positive MP4/Mov start is authored lead-in. Leave the first
+            // frame queued until the media clock reaches it so video does not
+            // run ahead of a soundtrack sharing the same delay.
+            self.awaiting_frame = false;
+            return;
+        }
         let target = ((now - decoder.start) * decoder.fps).floor().max(0.0) as u64;
         loop {
             if decoder.next_index > target {
@@ -1535,6 +1553,66 @@ mod tests {
         Some(path)
     }
 
+    fn test_shared_delay_mp4() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg shared-delay test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-itsoffset")
+            .arg("0.7")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=10:duration=2")
+            .arg("-itsoffset")
+            .arg("0.7")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1.2")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
+    fn test_delayed_video_only_mp4() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg delayed-video test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-itsoffset")
+            .arg("0.7")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=10:duration=1")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
     fn test_delayed_audio_only_mp4() -> Option<std::path::PathBuf> {
         if !ffmpeg_available() {
             eprintln!("skipping FFmpeg MP4 empty-edit test: ffmpeg/ffprobe are unavailable");
@@ -1739,6 +1817,11 @@ mod tests {
             "container offset became audio lead-in: {}",
             metadata.audio_start
         );
+        assert!(
+            metadata.video_start < 0.25,
+            "container offset became video lead-in: {}",
+            metadata.video_start
+        );
         remove_test_file(&path);
     }
 
@@ -1754,6 +1837,77 @@ mod tests {
             "program-stream clock became audio lead-in: {}",
             metadata.audio_start
         );
+        assert!(
+            metadata.video_start < 0.1,
+            "program-stream clock became video lead-in: {}",
+            metadata.video_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_probe_preserves_shared_mp4_video_lead_in() {
+        let Some(path) = test_shared_delay_mp4() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio && metadata.has_video);
+        assert!(
+            metadata.audio_start > 0.4,
+            "shared MP4 delay was erased from audio: {}",
+            metadata.audio_start
+        );
+        assert!(
+            metadata.video_start > 0.55,
+            "shared MP4 delay was erased from video: {}",
+            metadata.video_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn delayed_mp4_video_waits_for_its_authored_start() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_delayed_video_only_mp4() else {
+            return;
+        };
+        let mut player = Player::open(path.to_str().unwrap(), true).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        assert!(
+            player
+                .metadata
+                .as_ref()
+                .is_some_and(|metadata| metadata.video_start > 0.5),
+            "missing delayed-video metadata"
+        );
+        for _ in 0..5 {
+            player.poll(&mut events);
+        }
+        assert!(
+            player.frame.is_none(),
+            "video appeared before its authored start"
+        );
+        player.position = 0.75;
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.frame.is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            player.frame.is_some(),
+            "video did not appear after its authored start"
+        );
+        drop(player);
         remove_test_file(&path);
     }
 
