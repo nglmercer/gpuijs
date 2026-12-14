@@ -13,6 +13,7 @@ use std::{
     iter::Peekable,
     ops::{Add, Range, Sub},
     slice,
+    sync::Arc,
 };
 
 #[allow(non_camel_case_types, unused)]
@@ -1122,6 +1123,113 @@ impl From<PolychromeSprite> for Primitive {
     }
 }
 
+/// gpuijs patch: a CPU-decoded video frame in NV12 format.
+///
+/// The Y plane is full resolution. The UV plane is half resolution in each dimension
+/// (rounded up for odd sizes) with interleaved Cb/Cr bytes. The initial consumers
+/// treat samples as full-range BT.601, matching the existing surface shader.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoFrame {
+    pub(crate) id: u64,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+    pub(crate) y_plane: Arc<[u8]>,
+    pub(crate) y_stride: usize,
+    pub(crate) uv_plane: Arc<[u8]>,
+    pub(crate) uv_stride: usize,
+}
+
+impl VideoFrame {
+    /// Create an NV12 frame from strided planes.
+    ///
+    /// Panics when a stride is too small or a plane is too short for the frame size.
+    pub fn new_nv12(
+        width: u32,
+        height: u32,
+        y_plane: Arc<[u8]>,
+        y_stride: usize,
+        uv_plane: Arc<[u8]>,
+        uv_stride: usize,
+    ) -> Self {
+        assert!(width > 0 && height > 0, "video frames must be non-empty");
+        let width = width as usize;
+        let height = height as usize;
+        let chroma_width = width.div_ceil(2);
+        let chroma_height = height.div_ceil(2);
+        assert!(y_stride >= width, "Y stride is smaller than the frame width");
+        let y_required = y_stride
+            .checked_mul(height - 1)
+            .and_then(|length| length.checked_add(width))
+            .expect("Y plane dimensions overflow");
+        assert!(y_plane.len() >= y_required, "Y plane is too short");
+        assert!(
+            uv_stride >= chroma_width * 2,
+            "UV stride is smaller than the interleaved chroma width"
+        );
+        assert!(uv_stride % 2 == 0, "NV12 UV strides must be even");
+        let uv_required = uv_stride
+            .checked_mul(chroma_height - 1)
+            .and_then(|length| length.checked_add(chroma_width * 2))
+            .expect("UV plane dimensions overflow");
+        assert!(uv_plane.len() >= uv_required, "UV plane is too short");
+        static NEXT_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self {
+            id: NEXT_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            width: width as u32,
+            height: height as u32,
+            y_plane,
+            y_stride,
+            uv_plane,
+            uv_stride,
+        }
+    }
+
+    /// Create an NV12 frame from tightly packed planes.
+    pub fn from_nv12_planes(width: u32, height: u32, y_plane: Vec<u8>, uv_plane: Vec<u8>) -> Self {
+        let y_stride = width as usize;
+        let uv_stride = width.div_ceil(2) as usize * 2;
+        Self::new_nv12(
+            width,
+            height,
+            Arc::from(y_plane),
+            y_stride,
+            Arc::from(uv_plane),
+            uv_stride,
+        )
+    }
+
+    /// Width in luma samples.
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+
+    /// Height in luma samples.
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+
+    /// Identity and layout of this immutable frame for renderer upload caches.
+    pub(crate) fn key(&self) -> VideoFrameKey {
+        VideoFrameKey {
+            id: self.id,
+            width: self.width,
+            height: self.height,
+            y_stride: self.y_stride,
+            uv_stride: self.uv_stride,
+        }
+    }
+}
+
+/// gpuijs patch: cache identity of one immutable CPU-decoded frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct VideoFrameKey {
+    id: u64,
+    width: u32,
+    height: u32,
+    y_stride: usize,
+    uv_stride: usize,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PaintSurface {
     pub order: DrawOrder,
@@ -1129,6 +1237,9 @@ pub(crate) struct PaintSurface {
     pub content_mask: ContentMask<ScaledPixels>,
     #[cfg(target_os = "macos")]
     pub image_buffer: core_video::pixel_buffer::CVPixelBuffer,
+    /// gpuijs patch: CPU-decoded frames used by non-macOS surface rendering.
+    #[cfg(not(target_os = "macos"))]
+    pub video_frame: VideoFrame,
 }
 
 impl From<PaintSurface> for Primitive {

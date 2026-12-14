@@ -50,6 +50,8 @@ pub(crate) struct DirectXRenderer {
     direct_composition: Option<DirectComposition>,
     completion: Option<DirectXCompletion>,
     font_info: &'static FontInfo,
+    // gpuijs patch: reusable NV12 plane textures for CPU-decoded video surfaces.
+    video_surfaces: Vec<DirectXVideoSurfaceTexture>,
 }
 
 struct DirectXCompletion {
@@ -150,6 +152,7 @@ struct DirectXRenderPipelines {
     underline_pipeline: PipelineState<Underline>,
     mono_sprites: PipelineState<MonochromeSprite>,
     poly_sprites: PipelineState<PolychromeSprite>,
+    surfaces: PipelineState<SurfaceParams>,
     group_sprites: PipelineState<GroupSprite>,
     group_blend_sprites: PipelineState<GroupSprite>,
     backdrop_downsample: PipelineState<BackdropPass>,
@@ -167,6 +170,19 @@ struct GroupTexture {
     render_target_view: [Option<ID3D11RenderTargetView>; 1],
     shader_resource_view: [Option<ID3D11ShaderResourceView>; 1],
 }
+
+// gpuijs patch: one reusable pair of NV12 plane textures.
+struct DirectXVideoSurfaceTexture {
+    width: u32,
+    height: u32,
+    current_frame: Option<VideoFrameKey>,
+    y_texture: ID3D11Texture2D,
+    y_view: [Option<ID3D11ShaderResourceView>; 1],
+    uv_texture: ID3D11Texture2D,
+    uv_view: [Option<ID3D11ShaderResourceView>; 1],
+}
+
+const MAX_VIDEO_SURFACE_TEXTURES: usize = 8;
 
 impl GroupTexture {
     fn clone_views(
@@ -258,6 +274,7 @@ impl DirectXRenderer {
             direct_composition,
             completion,
             font_info: Self::get_font_info(),
+            video_surfaces: Vec::new(),
         })
     }
 
@@ -368,6 +385,7 @@ impl DirectXRenderer {
         self.globals = globals;
         self.pipelines = pipelines;
         self.direct_composition = direct_composition;
+        self.video_surfaces.clear();
 
         unsafe {
             self.devices
@@ -1244,9 +1262,99 @@ impl DirectXRenderer {
         )
     }
 
+    // gpuijs patch: reuse or create a texture pair sized for `frame`, then upload its
+    // NV12 planes when the immutable frame identity changes.
+    fn ensure_video_surface(&mut self, frame: &VideoFrame) -> Result<usize> {
+        let key = frame.key();
+        if let Some(index) = self
+            .video_surfaces
+            .iter()
+            .position(|entry| entry.current_frame == Some(key))
+        {
+            return Ok(index);
+        }
+
+        let index = if let Some(index) = self
+            .video_surfaces
+            .iter()
+            .position(|entry| entry.width == frame.width() && entry.height == frame.height())
+        {
+            index
+        } else {
+            let entry = create_video_surface_texture(
+                &self.devices.device,
+                frame.width(),
+                frame.height(),
+            )?;
+            if self.video_surfaces.len() >= MAX_VIDEO_SURFACE_TEXTURES {
+                self.video_surfaces.remove(0);
+            }
+            self.video_surfaces.push(entry);
+            self.video_surfaces.len() - 1
+        };
+
+        self.upload_video_surface(index, frame, key)?;
+        Ok(index)
+    }
+
+    fn upload_video_surface(
+        &mut self,
+        index: usize,
+        frame: &VideoFrame,
+        key: VideoFrameKey,
+    ) -> Result<()> {
+        let (y_texture, uv_texture) = {
+            let entry = &self.video_surfaces[index];
+            (entry.y_texture.clone(), entry.uv_texture.clone())
+        };
+        unsafe {
+            self.devices.device_context.UpdateSubresource(
+                &y_texture,
+                0,
+                None,
+                frame.y_plane.as_ptr() as _,
+                frame.y_stride as u32,
+                0,
+            );
+            self.devices.device_context.UpdateSubresource(
+                &uv_texture,
+                0,
+                None,
+                frame.uv_plane.as_ptr() as _,
+                frame.uv_stride as u32,
+                0,
+            );
+        }
+        self.video_surfaces[index].current_frame = Some(key);
+        Ok(())
+    }
+
     fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
-        if surfaces.is_empty() {
-            return Ok(());
+        for surface in surfaces {
+            let frame = &surface.video_frame;
+            let index = self.ensure_video_surface(frame)?;
+            let (y_view, uv_view) = {
+                let entry = &self.video_surfaces[index];
+                (entry.y_view.clone(), entry.uv_view.clone())
+            };
+            let textures = [y_view[0].clone(), None, uv_view[0].clone()];
+            let params = SurfaceParams {
+                bounds: surface.bounds,
+                content_mask: surface.content_mask.bounds,
+            };
+            self.pipelines.surfaces.update_buffer(
+                &self.devices.device,
+                &self.devices.device_context,
+                &[params],
+            )?;
+            self.pipelines.surfaces.draw_with_pixel_textures(
+                &self.devices.device_context,
+                &textures,
+                &self.resources.viewport,
+                &self.globals.global_params_buffer,
+                &self.globals.sampler,
+                1,
+            )?;
         }
         Ok(())
     }
@@ -1458,6 +1566,13 @@ impl DirectXRenderPipelines {
             16,
             create_blend_state(device)?,
         )?;
+        let surfaces = PipelineState::new(
+            device,
+            "surface_pipeline",
+            ShaderModule::Surface,
+            4,
+            create_blend_state(device)?,
+        )?;
         let group_sprites = PipelineState::new(
             device,
             "group_sprite_pipeline",
@@ -1503,6 +1618,7 @@ impl DirectXRenderPipelines {
             underline_pipeline,
             mono_sprites,
             poly_sprites,
+            surfaces,
             group_sprites,
             group_blend_sprites,
             backdrop_downsample,
@@ -1694,6 +1810,35 @@ impl<T> PipelineState<T> {
         )
     }
 
+    // gpuijs patch: bind texture slots only to the pixel shader. Video surfaces keep
+    // the structured instance buffer in the vertex shader's slot 1.
+    fn draw_with_pixel_textures(
+        &self,
+        device_context: &ID3D11DeviceContext,
+        textures: &[Option<ID3D11ShaderResourceView>],
+        viewport: &[D3D11_VIEWPORT],
+        global_params: &[Option<ID3D11Buffer>],
+        sampler: &[Option<ID3D11SamplerState>],
+        instance_count: u32,
+    ) -> Result<()> {
+        set_pipeline_state(
+            device_context,
+            &self.view,
+            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
+            viewport,
+            &self.vertex,
+            &self.fragment,
+            global_params,
+            &self.blend_state,
+        );
+        unsafe {
+            device_context.PSSetSamplers(0, Some(sampler));
+            device_context.PSSetShaderResources(0, Some(textures));
+            device_context.DrawInstanced(4, instance_count, 0, 0);
+        }
+        Ok(())
+    }
+
     fn draw_with_extra_texture(
         &self,
         device_context: &ID3D11DeviceContext,
@@ -1741,6 +1886,14 @@ struct PathRasterizationSprite {
 #[repr(C)]
 struct PathSprite {
     bounds: Bounds<ScaledPixels>,
+}
+
+// gpuijs patch: one CPU-decoded video surface, matching `SurfaceParams` in shaders.hlsl.
+#[derive(Clone, Copy)]
+#[repr(C)]
+struct SurfaceParams {
+    bounds: Bounds<ScaledPixels>,
+    content_mask: Bounds<ScaledPixels>,
 }
 
 // gpuijs patch: one composited scene group, matching `GroupSprite` in shaders.hlsl.
@@ -2077,6 +2230,64 @@ fn create_effect_textures(
     Ok((backdrop, copy))
 }
 
+// gpuijs patch: one sampleable NV12 plane texture.
+fn create_video_plane_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+    format: DXGI_FORMAT,
+) -> Result<(ID3D11Texture2D, [Option<ID3D11ShaderResourceView>; 1])> {
+    let texture = unsafe {
+        let mut output = None;
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: width.max(1),
+            Height: height.max(1),
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_SHADER_RESOURCE.0 as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+        device.CreateTexture2D(&desc, None, Some(&mut output))?;
+        output.unwrap()
+    };
+    let mut shader_resource_view = None;
+    unsafe { device.CreateShaderResourceView(&texture, None, Some(&mut shader_resource_view))? };
+    Ok((texture, [Some(shader_resource_view.unwrap())]))
+}
+
+// gpuijs patch: allocate the full-resolution Y plane and half-resolution interleaved
+// Cb/Cr plane used by CPU-decoded video surfaces.
+fn create_video_surface_texture(
+    device: &ID3D11Device,
+    width: u32,
+    height: u32,
+) -> Result<DirectXVideoSurfaceTexture> {
+    let (y_texture, y_view) =
+        create_video_plane_texture(device, width, height, DXGI_FORMAT_R8_UNORM)?;
+    let (uv_texture, uv_view) = create_video_plane_texture(
+        device,
+        width.div_ceil(2),
+        height.div_ceil(2),
+        DXGI_FORMAT_R8G8_UNORM,
+    )?;
+    Ok(DirectXVideoSurfaceTexture {
+        width,
+        height,
+        current_frame: None,
+        y_texture,
+        y_view,
+        uv_texture,
+        uv_view,
+    })
+}
+
 #[inline]
 fn create_path_intermediate_texture(
     device: &ID3D11Device,
@@ -2375,6 +2586,7 @@ pub(crate) mod shader_resources {
         PathSprite,
         MonochromeSprite,
         PolychromeSprite,
+        Surface,
         GroupSprite,
         BackdropDownsample,
         BackdropBlur,
@@ -2448,6 +2660,10 @@ pub(crate) mod shader_resources {
                 ShaderModule::PolychromeSprite => match target {
                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                },
+                ShaderModule::Surface => match target {
+                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
+                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
                 },
                 ShaderModule::GroupSprite => match target {
                     ShaderTarget::Vertex => GROUP_SPRITE_VERTEX_BYTES,
@@ -2547,6 +2763,7 @@ pub(crate) mod shader_resources {
                 ShaderModule::PathSprite => "path_sprite",
                 ShaderModule::MonochromeSprite => "monochrome_sprite",
                 ShaderModule::PolychromeSprite => "polychrome_sprite",
+                ShaderModule::Surface => "surface",
                 ShaderModule::GroupSprite => "group_sprite",
                 ShaderModule::BackdropDownsample => "backdrop_downsample",
                 ShaderModule::BackdropBlur => "backdrop_blur",

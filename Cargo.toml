@@ -144,7 +144,10 @@ gpui = { version = "=0.2.2", features = ["test-support"] }
 #   group compositing for filter blur/drop-shadow, backdrop blur, clip-path, mask-image and
 #   mix-blend-mode through half-size separable blur targets, an immutable target copy and
 #   over-correct alpha blending (platform/windows/{directx_renderer.rs,shaders.hlsl},
-#   build.rs).
+#   build.rs); CPU-decoded NV12 video frames (`VideoFrame`) painted by surface elements and
+#   uploaded into pooled R8/RG8 textures before drawing (scene.rs, window.rs,
+#   elements/surface.rs, platform/blade/blade_renderer.rs,
+#   platform/windows/{directx_renderer.rs,shaders.hlsl}, build.rs).
 # - xattr: `ENODATA` as the Linux/Android `ENOATTR` equivalent (src/sys/mod.rs).
 [patch.crates-io]
 taffy = { path = "vendor/taffy" }

@@ -295,6 +295,8 @@ mod windows {
             "underline",
             "monochrome_sprite",
             "polychrome_sprite",
+            // gpuijs patch: CPU-decoded NV12 video surfaces.
+            "surface",
             "group_sprite",
             "backdrop_downsample",
             "backdrop_blur",
