@@ -4,6 +4,8 @@ use crate::{
 };
 #[cfg(target_os = "macos")]
 use core_video::pixel_buffer::CVPixelBuffer;
+#[cfg(not(target_os = "macos"))]
+use crate::VideoFrame;
 use refineable::Refineable;
 
 /// A source of a surface's content.
@@ -12,12 +14,22 @@ pub enum SurfaceSource {
     /// A macOS image buffer from CoreVideo
     #[cfg(target_os = "macos")]
     Surface(CVPixelBuffer),
+    /// gpuijs patch: a CPU-decoded NV12 video frame.
+    #[cfg(not(target_os = "macos"))]
+    Video(VideoFrame),
 }
 
 #[cfg(target_os = "macos")]
 impl From<CVPixelBuffer> for SurfaceSource {
     fn from(value: CVPixelBuffer) -> Self {
         SurfaceSource::Surface(value)
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+impl From<VideoFrame> for SurfaceSource {
+    fn from(value: VideoFrame) -> Self {
+        SurfaceSource::Video(value)
     }
 }
 
@@ -98,6 +110,13 @@ impl Element for Surface {
                 let new_bounds = self.object_fit.get_bounds(bounds, size);
                 // TODO: Add support for corner_radii
                 window.paint_surface(new_bounds, surface.clone());
+            }
+            #[cfg(not(target_os = "macos"))]
+            SurfaceSource::Video(frame) => {
+                let size = crate::size(frame.width().into(), frame.height().into());
+                let new_bounds = self.object_fit.get_bounds(bounds, size);
+                // TODO: Add support for corner_radii
+                window.paint_surface(new_bounds, frame.clone());
             }
             #[allow(unreachable_patterns)]
             _ => {}

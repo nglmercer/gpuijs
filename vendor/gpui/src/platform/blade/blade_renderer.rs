@@ -8,6 +8,8 @@ use crate::{
     Hsla, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels,
     Scene, Shadow, Size, Underline,
 };
+#[cfg(not(target_os = "macos"))]
+use crate::{VideoFrame, VideoFrameKey};
 use blade_graphics as gpu;
 use blade_util::{BufferBelt, BufferBeltDescriptor};
 use bytemuck::{Pod, Zeroable};
@@ -49,6 +51,21 @@ struct SurfaceParams {
     bounds: PodBounds,
     content_mask: PodBounds,
 }
+
+// gpuijs patch: one reusable pair of NV12 plane textures.
+#[cfg(not(target_os = "macos"))]
+struct VideoSurfaceTexture {
+    width: u32,
+    height: u32,
+    current_frame: Option<VideoFrameKey>,
+    y_texture: gpu::Texture,
+    y_view: gpu::TextureView,
+    uv_texture: gpu::Texture,
+    uv_view: gpu::TextureView,
+}
+
+#[cfg(not(target_os = "macos"))]
+const MAX_VIDEO_SURFACE_TEXTURES: usize = 8;
 
 #[derive(blade_macros::ShaderData)]
 struct ShaderQuadsData {
@@ -706,6 +723,10 @@ pub struct BladeRenderer {
     /// gpuijs patch: a viewport-sized copy of a blend composite's target, made just
     /// before compositing so the shader can read what is below the group.
     blend_texture: (gpu::Texture, gpu::TextureView),
+    /// gpuijs patch: CPU-decoded NV12 frames uploaded for the surface shader. Entries are
+    /// reused by size; `current_frame` skips the upload when the same frame paints again.
+    #[cfg(not(target_os = "macos"))]
+    video_surfaces: Vec<VideoSurfaceTexture>,
 }
 
 /// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
@@ -922,6 +943,8 @@ impl BladeRenderer {
             group_textures,
             backdrop_textures,
             blend_texture,
+            #[cfg(not(target_os = "macos"))]
+            video_surfaces: Vec::new(),
         })
     }
 
@@ -1160,6 +1183,10 @@ impl BladeRenderer {
         self.atlas.destroy();
         self.gpu.destroy_sampler(self.atlas_sampler);
         self.instance_belt.destroy(&self.gpu);
+        #[cfg(not(target_os = "macos"))]
+        for entry in std::mem::take(&mut self.video_surfaces) {
+            self.destroy_video_surface_texture(entry);
+        }
         self.gpu.destroy_command_encoder(&mut self.command_encoder);
         self.pipelines.destroy(&self.gpu);
         self.gpu.destroy_surface(&mut self.surface);
@@ -1565,6 +1592,155 @@ impl BladeRenderer {
         encoder.draw(0, 4, 0, 1);
     }
 
+    #[cfg(not(target_os = "macos"))]
+    fn create_video_surface_texture(&mut self, width: u32, height: u32) -> usize {
+        let mut create = |format, width, height, name: &str, view_name: &str| {
+            let texture = self.gpu.create_texture(gpu::TextureDesc {
+                name,
+                format,
+                size: gpu::Extent {
+                    width,
+                    height,
+                    depth: 1,
+                },
+                array_layer_count: 1,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: gpu::TextureDimension::D2,
+                usage: gpu::TextureUsage::COPY | gpu::TextureUsage::RESOURCE,
+                external: None,
+            });
+            let view = self.gpu.create_texture_view(
+                texture,
+                gpu::TextureViewDesc {
+                    name: view_name,
+                    format,
+                    dimension: gpu::ViewDimension::D2,
+                    subresources: &gpu::TextureSubresources::default(),
+                },
+            );
+            self.command_encoder.init_texture(texture);
+            (texture, view)
+        };
+        let (y_texture, y_view) = create(
+            gpu::TextureFormat::R8Unorm,
+            width,
+            height,
+            "video Y plane",
+            "video Y plane view",
+        );
+        let (uv_texture, uv_view) = create(
+            gpu::TextureFormat::Rg8Unorm,
+            width.div_ceil(2),
+            height.div_ceil(2),
+            "video UV plane",
+            "video UV plane view",
+        );
+        self.video_surfaces.push(VideoSurfaceTexture {
+            width,
+            height,
+            current_frame: None,
+            y_texture,
+            y_view,
+            uv_texture,
+            uv_view,
+        });
+        self.video_surfaces.len() - 1
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn upload_video_surface(&mut self, index: usize, frame: &VideoFrame, key: VideoFrameKey) {
+        let (y_texture, uv_texture) = {
+            let entry = &self.video_surfaces[index];
+            (entry.y_texture, entry.uv_texture)
+        };
+        let y_data = self.instance_belt.alloc_bytes(frame.y_plane.as_ref(), &self.gpu);
+        let uv_data = self
+            .instance_belt
+            .alloc_bytes(frame.uv_plane.as_ref(), &self.gpu);
+        {
+            let mut transfers = self.command_encoder.transfer("video surfaces");
+            transfers.copy_buffer_to_texture(
+                y_data,
+                frame.y_stride as u32,
+                y_texture.into(),
+                gpu::Extent {
+                    width: frame.width,
+                    height: frame.height,
+                    depth: 1,
+                },
+            );
+            transfers.copy_buffer_to_texture(
+                uv_data,
+                frame.uv_stride as u32,
+                uv_texture.into(),
+                gpu::Extent {
+                    width: frame.width.div_ceil(2),
+                    height: frame.height.div_ceil(2),
+                    depth: 1,
+                },
+            );
+        }
+        self.video_surfaces[index].current_frame = Some(key);
+    }
+
+    /// gpuijs patch: upload every CPU frame before the render pass starts. Texture
+    /// creation/upload uses transfer operations that cannot be inserted inside a pass.
+    #[cfg(not(target_os = "macos"))]
+    fn prepare_video_surfaces(&mut self, scene: &Scene) {
+        let mut used = std::collections::HashSet::new();
+        for surface in &scene.surfaces {
+            let frame = &surface.video_frame;
+            let key = frame.key();
+            if let Some(index) = self
+                .video_surfaces
+                .iter()
+                .position(|entry| entry.current_frame == Some(key))
+            {
+                used.insert(index);
+                continue;
+            }
+
+            let index = self
+                .video_surfaces
+                .iter()
+                .enumerate()
+                .find_map(|(index, entry)| {
+                    (!used.contains(&index)
+                        && entry.width == frame.width
+                        && entry.height == frame.height)
+                        .then_some(index)
+                })
+                .unwrap_or_else(|| self.create_video_surface_texture(frame.width, frame.height));
+            self.upload_video_surface(index, frame, key);
+            used.insert(index);
+        }
+
+        if self.video_surfaces.len() > MAX_VIDEO_SURFACE_TEXTURES {
+            let removable: Vec<_> = self
+                .video_surfaces
+                .iter()
+                .enumerate()
+                .filter_map(|(index, _)| (!used.contains(&index)).then_some(index))
+                .collect();
+            for index in removable.into_iter().rev() {
+                if self.video_surfaces.len() <= MAX_VIDEO_SURFACE_TEXTURES {
+                    break;
+                }
+                let entry = self.video_surfaces.remove(index);
+                self.destroy_video_surface_texture(entry);
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn destroy_video_surface_texture(&mut self, entry: VideoSurfaceTexture) {
+        self.gpu.destroy_texture_view(entry.y_view);
+        self.gpu.destroy_texture(entry.y_texture);
+        self.gpu.destroy_texture_view(entry.uv_view);
+        self.gpu.destroy_texture(entry.uv_texture);
+    }
+
     pub fn draw(&mut self, scene: &Scene, completion: Option<FrameCompletion>) {
         let prof = std::env::var_os("GPUIJS_PROFILE").is_some();
         let t0 = std::time::Instant::now();
@@ -1644,6 +1820,9 @@ impl BladeRenderer {
     /// gpuijs patch: the scene rendering shared by `draw` (into the surface
     /// frame) and `capture_rgba` (into an offscreen texture).
     fn render_scene(&mut self, scene: &Scene, frame_view: gpu::TextureView) {
+        #[cfg(not(target_os = "macos"))]
+        self.prepare_video_surfaces(scene);
+
         let globals = GlobalParams {
             viewport_size: [
                 self.surface_config.size.width as f32,
@@ -1915,8 +2094,28 @@ impl BladeRenderer {
                     for surface in surfaces {
                         #[cfg(not(target_os = "macos"))]
                         {
-                            let _ = surface;
-                            continue;
+                            let key = surface.video_frame.key();
+                            let Some(entry) = self
+                                .video_surfaces
+                                .iter()
+                                .find(|entry| entry.current_frame == Some(key))
+                            else {
+                                continue;
+                            };
+                            _encoder.bind(
+                                0,
+                                &ShaderSurfacesData {
+                                    globals,
+                                    surface_locals: SurfaceParams {
+                                        bounds: surface.bounds.into(),
+                                        content_mask: surface.content_mask.bounds.into(),
+                                    },
+                                    t_y: entry.y_view,
+                                    t_cb_cr: entry.uv_view,
+                                    s_surface: self.atlas_sampler,
+                                },
+                            );
+                            _encoder.draw(0, 4, 0, 1);
                         };
 
                         #[cfg(target_os = "macos")]

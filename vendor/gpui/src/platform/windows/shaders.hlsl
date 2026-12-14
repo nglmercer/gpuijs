@@ -1190,6 +1190,58 @@ float4 polychrome_sprite_fragment(PolychromeSpriteFragmentInput input): SV_Targe
 
 /*
 **
+**              CPU-decoded video surfaces (gpuijs patch)
+**
+*/
+
+struct SurfaceParams {
+    Bounds bounds;
+    Bounds content_mask;
+};
+
+StructuredBuffer<SurfaceParams> surface_params: register(t1);
+Texture2D<float4> t_y: register(t0);
+Texture2D<float4> t_cb_cr: register(t2);
+
+struct SurfaceVertexOutput {
+    float4 position: SV_Position;
+    float2 texture_coords: TEXCOORD0;
+    float4 clip_distance: SV_ClipDistance;
+};
+
+struct SurfaceFragmentInput {
+    float4 position: SV_Position;
+    float2 texture_coords: TEXCOORD0;
+};
+
+SurfaceVertexOutput surface_vertex(uint vertex_id: SV_VertexID, uint surface_id: SV_InstanceID) {
+    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
+    SurfaceParams surface = surface_params[surface_id];
+    float4 device_position = to_device_position(unit_vertex, surface.bounds);
+    float4 clip_distance = distance_from_clip_rect(unit_vertex, surface.bounds, surface.content_mask);
+
+    SurfaceVertexOutput output;
+    output.position = device_position;
+    output.texture_coords = unit_vertex;
+    output.clip_distance = clip_distance;
+    return output;
+}
+
+float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
+    // Full-range BT.601, matching the Blade surface shader. The interleaved
+    // chroma plane is Cb in r and Cr in g.
+    float y = t_y.Sample(s_sprite, input.texture_coords).r;
+    float2 cb_cr = t_cb_cr.Sample(s_sprite, input.texture_coords).rg;
+    return float4(
+        y + 1.4020 * cb_cr.y - 0.7010,
+        y - 0.3441 * cb_cr.x - 0.7141 * cb_cr.y + 0.5291,
+        y + 1.7720 * cb_cr.x - 0.8860,
+        1.0
+    );
+}
+
+/*
+**
 **              Group compositing (gpuijs patch)
 **
 */
