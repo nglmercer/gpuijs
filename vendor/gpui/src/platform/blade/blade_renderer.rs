@@ -985,6 +985,48 @@ impl BladeRenderer {
         self.update_drawable_size_impl(size, true);
     }
 
+    /// Replace the platform surface while preserving renderer-owned state such as the
+    /// sprite atlas. This is used when a platform requires a fresh native surface for
+    /// a window that logically keeps its existing contents.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn replace_surface<
+        I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle,
+    >(
+        &mut self,
+        window: &I,
+        config: BladeSurfaceConfig,
+    ) -> anyhow::Result<()> {
+        self.wait_for_gpu();
+        let surface_config = gpu::SurfaceConfig {
+            size: config.size,
+            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE,
+            display_sync: gpu::DisplaySync::Recent,
+            color_space: gpu::ColorSpace::Srgb,
+            allow_exclusive_full_screen: false,
+            transparent: config.transparent,
+        };
+        let surface = self
+            .gpu
+            .create_surface_configured(window, surface_config)
+            .map_err(|err| anyhow::anyhow!("Failed to create surface: {err:?}"))?;
+        let pipelines_changed = surface.info().format != self.surface.info().format
+            || surface.info().alpha != self.surface.info().alpha;
+
+        self.gpu.destroy_surface(&mut self.surface);
+        self.surface = surface;
+        self.surface_config = surface_config;
+        if pipelines_changed {
+            self.pipelines.destroy(&self.gpu);
+            self.pipelines = BladePipelines::new(
+                &self.gpu,
+                self.surface.info(),
+                self.rendering_parameters.path_sample_count,
+            );
+        }
+        self.resize_render_targets(surface_config.size);
+        Ok(())
+    }
+
     fn update_drawable_size_impl(&mut self, size: Size<DevicePixels>, always_resize: bool) {
         let gpu_size = gpu::Extent {
             width: size.width.0 as u32,
@@ -997,73 +1039,77 @@ impl BladeRenderer {
             self.surface_config.size = gpu_size;
             self.gpu
                 .reconfigure_surface(&mut self.surface, self.surface_config);
-            self.gpu.destroy_texture(self.path_intermediate_texture);
-            self.gpu
-                .destroy_texture_view(self.path_intermediate_texture_view);
-            if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
-                self.gpu.destroy_texture(msaa_texture);
-            }
-            if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
-                self.gpu.destroy_texture_view(msaa_view);
-            }
-            let (path_intermediate_texture, path_intermediate_texture_view) =
-                create_path_intermediate_texture(
-                    &self.gpu,
-                    self.surface.info().format,
-                    gpu_size.width,
-                    gpu_size.height,
-                );
-            self.path_intermediate_texture = path_intermediate_texture;
-            self.path_intermediate_texture_view = path_intermediate_texture_view;
-            let (path_intermediate_msaa_texture, path_intermediate_msaa_texture_view) =
-                create_msaa_texture_if_needed(
-                    &self.gpu,
-                    self.surface.info().format,
-                    gpu_size.width,
-                    gpu_size.height,
-                    self.rendering_parameters.path_sample_count,
-                )
-                .unzip();
-            self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
-            self.path_intermediate_msaa_texture_view = path_intermediate_msaa_texture_view;
-            for (texture, view) in std::mem::take(&mut self.group_textures) {
-                self.gpu.destroy_texture_view(view);
-                self.gpu.destroy_texture(texture);
-            }
-            self.group_textures = (0..MAX_GROUP_DEPTH)
-                .map(|_| {
-                    create_group_texture(
-                        &self.gpu,
-                        self.surface.info().format,
-                        gpu_size.width.max(1),
-                        gpu_size.height.max(1),
-                    )
-                })
-                .collect();
-            for (texture, view) in std::mem::take(&mut self.backdrop_textures) {
-                self.gpu.destroy_texture_view(view);
-                self.gpu.destroy_texture(texture);
-            }
-            self.backdrop_textures = [0, 1].map(|_| {
-                create_group_texture(
-                    &self.gpu,
-                    self.surface.info().format,
-                    gpu_size.width.div_ceil(2).max(1),
-                    gpu_size.height.div_ceil(2).max(1),
-                )
-            });
-            let (texture, view) = std::mem::replace(
-                &mut self.blend_texture,
+            self.resize_render_targets(gpu_size);
+        }
+    }
+
+    fn resize_render_targets(&mut self, gpu_size: gpu::Extent) {
+        self.gpu.destroy_texture(self.path_intermediate_texture);
+        self.gpu
+            .destroy_texture_view(self.path_intermediate_texture_view);
+        if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
+            self.gpu.destroy_texture(msaa_texture);
+        }
+        if let Some(msaa_view) = self.path_intermediate_msaa_texture_view {
+            self.gpu.destroy_texture_view(msaa_view);
+        }
+        let (path_intermediate_texture, path_intermediate_texture_view) =
+            create_path_intermediate_texture(
+                &self.gpu,
+                self.surface.info().format,
+                gpu_size.width,
+                gpu_size.height,
+            );
+        self.path_intermediate_texture = path_intermediate_texture;
+        self.path_intermediate_texture_view = path_intermediate_texture_view;
+        let (path_intermediate_msaa_texture, path_intermediate_msaa_texture_view) =
+            create_msaa_texture_if_needed(
+                &self.gpu,
+                self.surface.info().format,
+                gpu_size.width,
+                gpu_size.height,
+                self.rendering_parameters.path_sample_count,
+            )
+            .unzip();
+        self.path_intermediate_msaa_texture = path_intermediate_msaa_texture;
+        self.path_intermediate_msaa_texture_view = path_intermediate_msaa_texture_view;
+        for (texture, view) in std::mem::take(&mut self.group_textures) {
+            self.gpu.destroy_texture_view(view);
+            self.gpu.destroy_texture(texture);
+        }
+        self.group_textures = (0..MAX_GROUP_DEPTH)
+            .map(|_| {
                 create_group_texture(
                     &self.gpu,
                     self.surface.info().format,
                     gpu_size.width.max(1),
                     gpu_size.height.max(1),
-                ),
-            );
+                )
+            })
+            .collect();
+        for (texture, view) in std::mem::take(&mut self.backdrop_textures) {
             self.gpu.destroy_texture_view(view);
             self.gpu.destroy_texture(texture);
         }
+        self.backdrop_textures = [0, 1].map(|_| {
+            create_group_texture(
+                &self.gpu,
+                self.surface.info().format,
+                gpu_size.width.div_ceil(2).max(1),
+                gpu_size.height.div_ceil(2).max(1),
+            )
+        });
+        let (texture, view) = std::mem::replace(
+            &mut self.blend_texture,
+            create_group_texture(
+                &self.gpu,
+                self.surface.info().format,
+                gpu_size.width.max(1),
+                gpu_size.height.max(1),
+            ),
+        );
+        self.gpu.destroy_texture_view(view);
+        self.gpu.destroy_texture(texture);
     }
 
     pub fn update_transparency(&mut self, transparent: bool) {
