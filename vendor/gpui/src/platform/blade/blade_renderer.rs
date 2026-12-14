@@ -776,6 +776,22 @@ fn group_source_scissor(effect: &GroupEffect, viewport: gpu::Extent) -> Option<g
     }
     let width = viewport.width as f32;
     let height = viewport.height as f32;
+    let rs = effect.transform.rotation_scale;
+    if (rs[0][0] - 1.0).abs() > f32::EPSILON
+        || rs[0][1].abs() > f32::EPSILON
+        || rs[1][0].abs() > f32::EPSILON
+        || (rs[1][1] - 1.0).abs() > f32::EPSILON
+    {
+        // The output scissor is an axis-aligned box around transformed content. For scaled
+        // or rotated groups its inverse-mapped source footprint is larger than the painted
+        // bounds; use the whole texture rather than leaving stale pixels sampleable.
+        return Some(gpu::ScissorRect {
+            x: 0,
+            y: 0,
+            w: viewport.width,
+            h: viewport.height,
+        });
+    }
     let left = local.origin.x.0.floor().max(0.0);
     let top = local.origin.y.0.floor().max(0.0);
     let right = (local.origin.x.0 + local.size.width.0).ceil().min(width);
