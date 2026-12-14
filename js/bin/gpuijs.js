@@ -139,7 +139,9 @@ if (build) {
   process.exit(0);
 }
 
-// 3. The native host spawns the bundle back under Bun and connects to it.
+// 3. The native host spawns the bundle back under Bun and connects to it. The addon staged in
+// .gpuijs needs its ICU data beside it here too, or Skia text shaping crashes in dev mode.
+copyAddonIcuData(out);
 const host = findHost("debug");
 const proc = Bun.spawn([host, path.join(out, "app.js"), ...devArgs], { stdio: ["inherit", "inherit", "inherit"], env });
 // Stopping the CLI (a benchmark closing its app) closes the window too.
@@ -192,12 +194,11 @@ function solidJsx() {
   };
 }
 
-function copyNativeAddons(resources) {
-  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
-  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
-  // Skia's addon loads ICU data from its own directory at runtime. Bun copies the .node asset
-  // into .gpuijs but does not treat that sibling data file as a bundle input, so carry it from
-  // the original addon package into the packaged Resources directory too.
+// Skia's addon loads ICU data from its own directory at runtime. Bun copies the .node asset
+// into .gpuijs but does not treat that sibling data file as a bundle input, so carry it from
+// the original addon package into wherever the staged addon runs from — the packaged Resources
+// directory, or .gpuijs itself in dev mode.
+function copyAddonIcuData(targetDir) {
   const addonInputs = Object.keys(result.metafile?.inputs ?? {}).filter((input) => input.endsWith(".node"));
   const icuData = new Set();
   for (const input of addonInputs) {
@@ -206,7 +207,13 @@ function copyNativeAddons(resources) {
     const data = path.join(path.dirname(source), "icudtl.dat");
     if (existsSync(data)) icuData.add(data);
   }
-  for (const data of icuData) cpSync(data, path.join(resources, path.basename(data)));
+  for (const data of icuData) cpSync(data, path.join(targetDir, path.basename(data)));
+}
+
+function copyNativeAddons(resources) {
+  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
+  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  copyAddonIcuData(resources);
   return addons;
 }
 
