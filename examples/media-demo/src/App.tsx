@@ -165,6 +165,9 @@ function WindowCard() {
 
 // An <audio controls> bar, and a sound played with `new Audio()` outside the page.
 function AudioCard() {
+  const tone = useRef<HTMLAudioElement>(null)
+  const [time, setTime] = useState(0)
+  const [playing, setPlaying] = useState(false)
   const [log, add] = useLog()
   const beep = () => {
     const a = new Audio("/beep.wav")
@@ -174,9 +177,21 @@ function AudioCard() {
   return (
     <section className="card">
       <h2>Audio</h2>
-      <audio src="/tone.m4a" controls onPlay={() => add("tone play")} onEnded={() => add("tone ended")} />
+      <audio
+        ref={tone}
+        src="/tone.m4a"
+        controls
+        onPlay={() => { setPlaying(true); add("tone play") }}
+        onPause={() => { setPlaying(false); add("tone pause") }}
+        onEnded={() => { setPlaying(false); add("tone ended") }}
+        onTimeUpdate={(e) => setTime(e.currentTarget.currentTime)}
+      />
       <div className="bar">
         <button onClick={beep}>new Audio("/beep.wav").play()</button>
+        <button className="tone-play" onClick={() => tone.current!.play()}>tone.play()</button>
+        <button className="tone-pause" onClick={() => tone.current!.pause()}>tone.pause()</button>
+        <button className="tone-seek" onClick={() => (tone.current!.currentTime = 0.2)}>tone.currentTime = 0.2</button>
+        <div className={`audio-state ${playing ? "on" : "off"}`}>{time.toFixed(2)}s</div>
       </div>
       <div className="log">
         {log.map((l, i) => (

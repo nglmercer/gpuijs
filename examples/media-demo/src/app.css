@@ -8,4 +8,7 @@ body { margin: 0; font-family: system-ui; font-size: 13px; color: #1f2328; backg
 .chart { width: 420px; height: 210px; }
 .log { font-family: monospace; font-size: 11px; color: #57606a; }
 video { border-radius: 6px; background: #000; }
+.audio-state { min-width: 52px; padding: 3px 6px; border-radius: 4px; color: #fff; font-family: monospace; text-align: center; }
+.audio-state.off { background: #cf222e; }
+.audio-state.on { background: #1a7f37; }
 .video-unmounted { box-sizing: border-box; width: 480px; height: 270px; padding: 12px; border-radius: 6px; color: #fff; background: #24292f; font-family: monospace; }

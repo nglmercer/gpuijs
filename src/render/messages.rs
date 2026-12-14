@@ -118,7 +118,8 @@ impl Root {
                     "rate" => player.set_rate(value),
                     _ => warn_once(&format!("media call {op}")),
                 }
-                return;
+                // Media operations can change pixels without a DOM commit (a
+                // paused seek is the clearest case), so fall through to dirty.
             }
             Msg::Bench { req, rect, viewport, device_pixel_ratio } => {
                 let Some(bench) = &mut self.bench else {
