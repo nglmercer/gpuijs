@@ -13,13 +13,14 @@
 //!   An input of `{"kind":"leave"}` simulates the pointer leaving the window. An input of
 //!   `{"kind":"filedrop","x":10,"y":20,"paths":["C:/tmp/a.txt"]}` simulates an OS file
 //!   drag entering, moving over and dropping at that point.
-//!   With `"diagnostics":true`, this acknowledgement also includes native hit, hover and focus state
-//!   before and after dispatch, sampled without another layout.
+//!   With `"diagnostics":true`, this acknowledgement also includes native hit, hover, focus and
+//!   window-shown state before and after dispatch, sampled without another layout.
 //! - `{"id":3,"cmd":"screenshot","path":"/tmp/frame.png"}` →
 //!   `{"id":3,"screenshot":{"path":"/tmp/frame.png","width":1400,"height":1000}}`: the current
 //!   frame rendered offscreen by the host and written as a PNG (no compositor involved, so it
 //!   works while the window is occluded, minimized, or under a headless display server).
-//!   Set `"diagnostics":true` to include the native hit, hover and focus state of that frame.
+//!   Set `"diagnostics":true` to include the native hit, hover, focus and window-shown state of
+//!   that frame.
 //! - `{"id":4,"cmd":"renderstate"}` reports the last layout frame and whether its presentation
 //!   is held. `commits` counts applied commits. `commitToPresentMs` measures the first
 //!   tracked submission drawn after the latest commit, or null until presented.
