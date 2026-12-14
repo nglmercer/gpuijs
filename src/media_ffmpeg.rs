@@ -648,7 +648,12 @@ fn seconds(value: Option<&str>) -> Option<f64> {
 }
 
 fn probe(src: &str) -> Result<Metadata> {
-    let output = media_command(&ffprobe())
+    // Not Command::output(): that blocks on a wedged ffprobe (observed under WSL when
+    // spawned from a busy multi-threaded host) and the process outlives the player's
+    // own probe deadline. Poll the child and kill it once the deadline passes; the
+    // JSON output is a few kilobytes, well inside the pipe buffer while waiting.
+    const PROBE_PROCESS_TIMEOUT: Duration = Duration::from_secs(8);
+    let mut child = media_command(&ffprobe())
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
@@ -657,16 +662,43 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("json")
         .arg(src)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .context("start ffprobe")?;
-    if !output.status.success() {
-        bail!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    // Drain both pipes on threads while polling: a file with many streams can fill
+    // the pipe buffer, and ffprobe would block on write and never exit to be reaped.
+    let mut child_stdout = child.stdout.take().expect("piped ffprobe stdout");
+    let mut child_stderr = child.stderr.take().expect("piped ffprobe stderr");
+    let stdout_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut child_stdout, &mut data);
+        data
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut child_stderr, &mut data);
+        data
+    });
+    let deadline = Instant::now() + PROBE_PROCESS_TIMEOUT;
+    let status = loop {
+        match child.try_wait().context("wait for ffprobe")? {
+            Some(status) => break status,
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                bail!("ffprobe timed out");
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if !status.success() {
+        bail!("ffprobe failed: {}", String::from_utf8_lossy(&stderr).trim());
     }
     let probe: ProbeOutput =
-        serde_json::from_slice(&output.stdout).context("parse ffprobe output")?;
+        serde_json::from_slice(&stdout).context("parse ffprobe output")?;
     let video = probe.streams.iter().find(|stream| {
         stream.codec_type.as_deref() == Some("video")
             && stream
@@ -760,8 +792,14 @@ impl Decoder {
     fn spawn(src: &str, start: f64, metadata: &Metadata) -> Result<Decoder> {
         let mut command = media_command(&ffmpeg());
         command.arg("-nostdin").arg("-v").arg("error");
-        if start > 0.0 {
-            command.arg("-ss").arg(format!("{start:.3}"));
+        // Start decoding at the later of the playback position and the video stream's
+        // authored start. Input seeking is what keeps the fps filter honest: decoding
+        // from the container start makes it backward-fill the lead-in with duplicates
+        // of the first frame, and the index-based timing below would then show every
+        // frame one video_start late.
+        let seek = start.max(metadata.video_start);
+        if seek > 0.0 {
+            command.arg("-ss").arg(format!("{seek:.3}"));
         }
         command
             .arg("-i")
@@ -1072,10 +1110,13 @@ impl Player {
     }
 
     /// The element is back in the document: decoders may run again, so a paused seek decodes
-    /// its frame and play() restarts playback. Nothing spawns here — a paused element keeps
-    /// its frame and position until then.
+    /// its frame and play() restarts playback. A frame still pending from before the removal
+    /// is decoded now; otherwise a paused element keeps its frame and position until then.
     pub fn reattach(&mut self) {
         self.decoders_released = false;
+        if self.awaiting_frame && self.decoder.is_none() {
+            self.restart_decoder(self.position);
+        }
     }
 
     pub fn seek(&mut self, seconds: f64) {
@@ -1354,7 +1395,9 @@ impl Player {
             }
             return true;
         }
-        self.awaiting_frame
+        // A detached element whose decoders were released has no frame coming; reporting
+        // busy would redraw the window forever for a removal that can no longer deliver one.
+        self.awaiting_frame && !self.decoders_released
     }
 }
 
@@ -1543,6 +1586,70 @@ mod tests {
             .unwrap();
         assert!(status.success());
         Some((path, image))
+    }
+
+    fn test_delayed_video_mp4() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg delayed-video test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        // The issue #100 fixture shape: audio from zero, video track starting at 1.5 s.
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=720:sample_rate=48000:duration=2.6")
+            .arg("-itsoffset")
+            .arg("1.5")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=24:duration=1.1")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
+    #[test]
+    fn delayed_video_decoding_skips_the_lead_in() {
+        let Some(path) = test_delayed_video_mp4() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).expect("probe delayed video");
+        assert!(
+            (metadata.video_start - 1.5).abs() < 0.2,
+            "video start should be near 1.5 s, got {}",
+            metadata.video_start
+        );
+        // Decoding from zero must yield exactly the stream's frames. The fps filter
+        // backward-fills the lead-in when decoding from the container start, which
+        // used to double the offset in the index-based timing.
+        let decoder = Decoder::spawn(path.to_str().unwrap(), 0.0, &metadata).expect("spawn decoder");
+        let mut frames = 0_u32;
+        while frames < 200 {
+            match decoder.rx.recv_timeout(Duration::from_secs(5)) {
+                Ok(_) => frames += 1,
+                Err(_) => break,
+            }
+        }
+        // 1.1 s at 24 fps is 26 frames (26 or 27 with rounding); the backward-filled
+        // version would be around 62 (1.5 s of duplicates plus the stream).
+        assert!(
+            (24..=30).contains(&frames),
+            "expected only the stream's frames, got {frames}"
+        );
+        remove_test_file(&path);
     }
 
     fn test_delayed_audio_video() -> Option<std::path::PathBuf> {
@@ -1872,6 +1979,35 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn detached_paused_video_does_not_stay_busy() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_video() else { return };
+        let mut player = Player::open(path.to_str().unwrap(), true).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        // A paused video before its first frame is busy: that frame is still coming.
+        assert!(player.awaiting_frame);
+        assert!(player.poll(&mut events), "attached player waits for its frame");
+        // Removal releases the decoder, so the frame can never arrive: reporting busy
+        // would redraw the window forever.
+        player.pause_and_release();
+        assert!(player.awaiting_frame, "the pending frame is still owed");
+        assert!(!player.poll(&mut events), "detached player must not stay busy");
+        // Re-insertion decodes the owed frame again.
+        player.reattach();
+        assert!(player.decoder.is_some(), "reattach restarts the pending frame's decoder");
+        assert!(player.poll(&mut events), "reattached player is busy until the frame");
+        remove_test_file(&path);
+    }
+
     fn pause_and_release_drops_decoders_and_keeps_position() {
         let _audio_guard = audio_test_guard();
         let Some(path) = test_audio_duration(2.0) else { return };

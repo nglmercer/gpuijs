@@ -184,6 +184,20 @@ function AudioCard() {
     a.play()
     setTimeout(() => a.remove(), 1200)
   }
+  // Removing an already-paused element must still release its decoder and output.
+  const removeWhilePaused = () => {
+    const a = document.createElement("audio")
+    a.src = "/tone.m4a"
+    document.body.appendChild(a)
+    a.play()
+    setTimeout(() => {
+      a.pause()
+      setTimeout(() => {
+        a.remove()
+        add("paused-remove done")
+      }, 300)
+    }, 900)
+  }
   // The remove-and-seek race: the pause report must not clobber the newer currentTime.
   const removeAndSeek = () => {
     const a = document.createElement("audio")
@@ -215,6 +229,7 @@ function AudioCard() {
         <button className="tone-seek" onClick={() => (tone.current!.currentTime = 0.2)}>tone.currentTime = 0.2</button>
         <button className="remove-while-playing" onClick={removeWhilePlaying}>remove while playing</button>
         <button className="remove-and-seek" onClick={removeAndSeek}>remove and seek</button>
+        <button className="remove-while-paused" onClick={removeWhilePaused}>remove while paused</button>
         <div className={`audio-state ${playing ? "on" : "off"}`}>{time.toFixed(2)}s</div>
       </div>
       <div className="log">
