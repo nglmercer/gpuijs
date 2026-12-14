@@ -275,7 +275,12 @@ impl Root {
                     if let Some(Some(player)) = self.media.get_mut(&id) {
                         if player.playing() {
                             player.pause_and_release();
-                            self.bridge.event(id, "media", json!({ "event": "pause" }));
+                            // No further timeupdate reaches a detached element, so the pause
+                            // report carries the final position itself.
+                            self.bridge.event(id, "media", json!({
+                                "event": "pause",
+                                "currentTime": player.current_time(),
+                            }));
                         }
                     }
                 }
