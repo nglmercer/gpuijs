@@ -1,6 +1,6 @@
 {
   "name": "@gpuijs/core",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "React, Vue and Solid apps rendered natively by GPUI",
   "license": "MIT",
   "homepage": "https://gpuijs.dev",
@@ -82,10 +82,10 @@
     "vue": "3.5.45"
   },
   "optionalDependencies": {
-    "@gpuijs/darwin-arm64": "0.1.0",
-    "@gpuijs/darwin-x64": "0.1.0",
-    "@gpuijs/linux-x64": "0.1.0",
-    "@gpuijs/win32-arm64": "0.1.0",
-    "@gpuijs/win32-x64": "0.1.0"
+    "@gpuijs/darwin-arm64": "0.2.0",
+    "@gpuijs/darwin-x64": "0.2.0",
+    "@gpuijs/linux-x64": "0.2.0",
+    "@gpuijs/win32-arm64": "0.2.0",
+    "@gpuijs/win32-x64": "0.2.0"
   }
 }

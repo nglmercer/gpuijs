@@ -1,6 +1,6 @@
 {
   "name": "@gpuijs/win32-x64",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The gpuijs native host for Windows (x64)",
   "license": "MIT",
   "homepage": "https://gpuijs.dev",
