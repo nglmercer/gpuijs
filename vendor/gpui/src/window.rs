@@ -2879,6 +2879,7 @@ impl Window {
             clip,
             mask,
             blend,
+            content_bounds: None,
         };
         self.next_frame
             .scene

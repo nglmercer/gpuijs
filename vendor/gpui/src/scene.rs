@@ -109,6 +109,75 @@ impl Scene {
         }
     }
 
+    /// Conservative pre-transform bounds of what has been painted since `start`.
+    /// Returns `None` when nested live groups make the exact contents unknown.
+    fn painted_bounds_since(&self, start: &Marks) -> Option<Bounds<ScaledPixels>> {
+        let now = self.marks();
+        if now.groups != start.groups {
+            return None;
+        }
+        let mut union: Option<Bounds<ScaledPixels>> = None;
+        let mut add = |bounds: Bounds<ScaledPixels>| {
+            union = Some(union.map_or(bounds, |u| u.union(&bounds)));
+        };
+        for shadow in &self.shadows[start.shadows..] {
+            let reach = if shadow.inset != 0 {
+                shadow.clip_bounds
+            } else {
+                shadow.bounds.dilate(shadow.blur_radius * 3.0)
+            };
+            add(reach);
+        }
+        for quad in &self.quads[start.quads..] {
+            add(quad.bounds);
+        }
+        for path in &self.paths[start.paths..] {
+            add(path.bounds);
+        }
+        for underline in &self.underlines[start.underlines..] {
+            add(underline.bounds);
+        }
+        for sprite in &self.monochrome_sprites[start.monochrome_sprites..] {
+            let [[a, b], [c, d]] = sprite.transformation.rotation_scale;
+            let [tx, ty] = sprite.transformation.translation;
+            let x0 = sprite.bounds.origin.x.0;
+            let y0 = sprite.bounds.origin.y.0;
+            let x1 = x0 + sprite.bounds.size.width.0;
+            let y1 = y0 + sprite.bounds.size.height.0;
+            let mut left = f32::INFINITY;
+            let mut top = f32::INFINITY;
+            let mut right = f32::NEG_INFINITY;
+            let mut bottom = f32::NEG_INFINITY;
+            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+                left = left.min(a * x + b * y + tx);
+                right = right.max(a * x + b * y + tx);
+                top = top.min(c * x + d * y + ty);
+                bottom = bottom.max(c * x + d * y + ty);
+            }
+            add(Bounds::new(
+                point(ScaledPixels(left), ScaledPixels(top)),
+                Size {
+                    width: ScaledPixels(right - left),
+                    height: ScaledPixels(bottom - top),
+                },
+            ));
+        }
+        for sprite in &self.polychrome_sprites[start.polychrome_sprites..] {
+            add(sprite.bounds);
+        }
+        for surface in &self.surfaces[start.surfaces..] {
+            add(surface.bounds);
+        }
+        for backdrop in &self.backdrops[start.backdrops..] {
+            add(backdrop.bounds.dilate(backdrop.sigma * 3.0));
+        }
+        // Antialiasing can cover the half texel just outside primitive bounds. An empty
+        // group has empty bounds rather than unknown bounds.
+        Some(union.map_or_else(Bounds::default, |bounds| {
+            bounds.dilate(ScaledPixels(1.0))
+        }))
+    }
+
     /// gpuijs patch: a group with only an opacity, whose primitives don't overlap, looks the same
     /// with each primitive's alpha scaled instead: do that and drop the group, saving the renderer
     /// an offscreen pass over the window (MUI dims each sidebar item to 70%). Glyphs may touch
@@ -208,6 +277,17 @@ impl Scene {
             if self.dissolve_group(index, &marks) {
                 self.layer_stack = layers;
                 return;
+            }
+            // Nested live groups make exact contents unknown; use the conservative
+            // group bounds (currently the viewport) rather than skipping the composite.
+            let content_bounds = self
+                .painted_bounds_since(&marks)
+                .or(Some(self.groups[index].bounds));
+            self.groups[index].effect.content_bounds = content_bounds;
+            if let PaintOperation::StartGroup(_, effect) =
+                &mut self.paint_operations[marks.operations]
+            {
+                effect.content_bounds = content_bounds;
             }
             let end = self.primitive_bounds.insert(self.groups[index].bounds);
             self.groups[index].end = end;
@@ -433,6 +513,9 @@ pub struct GroupEffect {
     pub mask: Option<GroupMask>,
     /// gpuijs patch: CSS `mix-blend-mode` (`Normal` composites over, as before).
     pub blend: BlendMode,
+    /// Conservative pre-transform bounds of what the group painted, filled in when the
+    /// group ends. `None` means not yet computed; unknown contents use the group bounds.
+    pub content_bounds: Option<Bounds<ScaledPixels>>,
 }
 
 /// gpuijs patch: a resolved `clip-path` shape, in window device pixels.
@@ -1223,6 +1306,51 @@ mod tests {
     use super::*;
     use crate::{Radians, px};
 
+    fn scaled_bounds(x: f32, y: f32, width: f32, height: f32) -> Bounds<ScaledPixels> {
+        Bounds::new(
+            point(ScaledPixels(x), ScaledPixels(y)),
+            Size {
+                width: ScaledPixels(width),
+                height: ScaledPixels(height),
+            },
+        )
+    }
+
+    fn transformed_group_effect() -> GroupEffect {
+        GroupEffect {
+            opacity: 1.0,
+            transform: TransformationMatrix::unit().scale(Size {
+                width: 2.0,
+                height: 2.0,
+            }),
+            filter: None,
+            content_mask: ContentMask {
+                bounds: scaled_bounds(0.0, 0.0, 1000.0, 1000.0),
+                corner_radii: Corners::default(),
+            },
+            clip: None,
+            mask: None,
+            blend: BlendMode::Normal,
+            content_bounds: None,
+        }
+    }
+
+    fn test_quad(bounds: Bounds<ScaledPixels>) -> Quad {
+        Quad {
+            order: 0,
+            border_style: BorderStyle::default(),
+            bounds,
+            content_mask: ContentMask {
+                bounds: scaled_bounds(0.0, 0.0, 1000.0, 1000.0),
+                corner_radii: Corners::default(),
+            },
+            background: Background::default(),
+            border_color: Hsla::default(),
+            corner_radii: Corners::default(),
+            border_widths: Edges::default(),
+        }
+    }
+
     fn assert_point_close(actual: Point<Pixels>, expected: Point<Pixels>) {
         assert!(
             (actual.x - expected.x).abs() < px(0.001)
@@ -1252,6 +1380,45 @@ mod tests {
             }
             assert!((restored.translation[i] - transform.translation[i]).abs() < 0.001);
         }
+    }
+
+    #[test]
+    fn group_content_bounds_track_painted_primitives() {
+        let mut scene = Scene::default();
+        let viewport = scaled_bounds(0.0, 0.0, 1000.0, 1000.0);
+        scene.push_group(viewport, transformed_group_effect());
+        scene.insert_primitive(test_quad(scaled_bounds(20.0, 30.0, 100.0, 40.0)));
+        scene.pop_group();
+
+        let expected = scaled_bounds(19.0, 29.0, 102.0, 42.0);
+        assert_eq!(scene.groups[0].effect.content_bounds, Some(expected));
+        let PaintOperation::StartGroup(_, effect) = &scene.paint_operations[0] else {
+            panic!("group start should remain a paint operation");
+        };
+        assert_eq!(effect.content_bounds, Some(expected));
+    }
+
+    #[test]
+    fn empty_group_content_bounds_are_empty() {
+        let mut scene = Scene::default();
+        let viewport = scaled_bounds(0.0, 0.0, 1000.0, 1000.0);
+        scene.push_group(viewport, transformed_group_effect());
+        scene.pop_group();
+
+        assert_eq!(scene.groups[0].effect.content_bounds, Some(Bounds::default()));
+    }
+
+    #[test]
+    fn nested_group_content_bounds_fall_back_to_group_bounds() {
+        let mut scene = Scene::default();
+        let viewport = scaled_bounds(0.0, 0.0, 1000.0, 1000.0);
+        scene.push_group(viewport, transformed_group_effect());
+        scene.push_group(viewport, transformed_group_effect());
+        scene.insert_primitive(test_quad(scaled_bounds(20.0, 30.0, 100.0, 40.0)));
+        scene.pop_group();
+        scene.pop_group();
+
+        assert_eq!(scene.groups[0].effect.content_bounds, Some(viewport));
     }
 
     #[test]
