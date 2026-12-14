@@ -287,7 +287,7 @@ impl WaylandWindowState {
                 height: device_size.height.0.max(1) as u32,
                 depth: 1,
             },
-            transparent: true,
+            transparent: self.is_transparent(),
         };
         if let Err(error) = self.renderer.replace_surface(&raw_window, config) {
             if let Some(decoration) = decoration {
