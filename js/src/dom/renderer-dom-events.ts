@@ -48,6 +48,11 @@ export function createRendererDomEvents(body: HostElement) {
     const init = { button, buttons: msg.buttons ?? buttons, detail: pointer ? 0 : detail, isPrimary: true, pointerId: 1, pointerType: "mouse", clientX, clientY, pageX, pageY, key, repeat: Boolean(msg.repeat), ctrlKey, metaKey, shiftKey, altKey, deltaX, deltaY, deltaZ, deltaMode, animationName, elapsedTime, propertyName, pseudoElement: msg.pseudoElement ?? "", ...(msg.clipboardData ? { clipboardData: msg.clipboardData } : {}) };
     const event = makeDomEvent(type, { bubbles, cancelable }, init);
     Object.defineProperty(event, "target", { value: target, configurable: true });
+    if (type === "pointermove") {
+      Object.defineProperty(event, "getCoalescedEvents", {
+        value: () => coalescedMoves(target, msg, event.timeStamp, clientX - pageX, clientY - pageY),
+      });
+    }
     // The DOM path, not the internal EventTarget a listener ran on: FullCalendar reads the target as
     // `composedPath()[0]`.
     const path: object[] = [];
@@ -125,6 +130,12 @@ export function createRendererDomEvents(body: HostElement) {
       persist: noop,
     };
     Object.assign(event, { nativeEvent: event });
+    if (type === "pointermove") {
+      const rect = layoutRect(body);
+      Object.assign(event, {
+        getCoalescedEvents: () => coalescedMoves(target, msg, performance.now(), rect?.x ?? 0, rect?.y ?? 0),
+      });
+    }
     const invokeReactHandler = (node: HostElement, prop: string) => {
       const handler = node.props?.[prop];
       if (typeof handler === "function") handler.call(node.props, event);
@@ -145,6 +156,19 @@ export function createRendererDomEvents(body: HostElement) {
   }
 
   return { domEvent, newDomEvent, bubbleDomEvent, fire };
+}
+
+function coalescedMoves(target: HostElement, msg: EventFields, timeStamp: number, left: number, top: number) {
+  return [...(msg.coalescedPositions ?? []), [msg.clientX ?? 0, msg.clientY ?? 0]].map(([clientX, clientY]) => {
+    const event = makeDomEvent("pointermove", {}, {
+      clientX, clientY, pageX: clientX - left, pageY: clientY - top,
+      pointerId: 1, pointerType: "mouse", isPrimary: true, button: -1, buttons: msg.buttons ?? 0,
+      ctrlKey: msg.ctrlKey ?? false, metaKey: msg.metaKey ?? false,
+      shiftKey: msg.shiftKey ?? false, altKey: msg.altKey ?? false,
+    });
+    Object.defineProperties(event, { target: { value: target }, timeStamp: { value: timeStamp } });
+    return event;
+  });
 }
 
 function eventButton(type: string, msg: EventFields) {

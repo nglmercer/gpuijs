@@ -101,7 +101,7 @@ async function freePort(): Promise<number> {
   return port;
 }
 
-class Cdp {
+export class Cdp {
   private ws: WebSocket;
   private nextId = 1;
   private waiters = new Map<number, { resolve: (v: any) => void; reject: (e: Error) => void }>();

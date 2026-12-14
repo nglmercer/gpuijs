@@ -18,6 +18,23 @@ For JavaScript-only changes, rebuild the bundle with `cd js && bun run build:emb
 
 The frame capture tools below support comparisons against a real browser at the pixel and geometry level.
 
+## Pointer drag comparison
+
+Run `CHROME_BIN=chromium bun tools/run-drag-comparison.ts` with a built host
+and a visible desktop. The same fixture runs in headless Chromium and GPUiJS.
+You can run just one engine by adding `native` or `web`. `GPUIJS_HOST` selects an
+alternate binary.
+
+The suite checks one-card drags, group drags over other cards, a dense graph,
+a geometry read during movement, and a burst of 80 held-button moves with
+approximately 1 ms between injections, including an immediate drop while moves
+may still be queued. It checks the drop location, unaffected
+neighbors, and the raw pointer sample count in GPUiJS. The output directory
+contains PNGs during and after each drag and a JSON report. GPUiJS timing
+ends at GPU completion. Chromium timing uses the second animation frame
+after dispatch as a rendering proxy. The burst's wall time spans injection
+through observing the final position in either engine.
+
 ## 1. In-host frame capture (no external tools)
 
 `gpuijs bench screenshot <path> [--width W --height H] <page>` renders the

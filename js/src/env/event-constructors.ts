@@ -162,4 +162,5 @@ export function installEventConstructors(globals: typeof globalThis) {
   shim.ProgressEvent ??= ProgressEvent;
   // Lexical edits through beforeinput when this method is available.
   globals.InputEvent.prototype.getTargetRanges ??= () => [];
+  globals.PointerEvent.prototype.getCoalescedEvents ??= () => [];
 }

@@ -89,6 +89,12 @@ fn move_at(window: &Window, buttons: u8, pressed: Option<MouseButton>) -> serde_
     let mut extra = at(window);
     extra["button"] = json!(pressed.map_or(0, dom_button));
     extra["buttons"] = json!(buttons);
+    let earlier = window.earlier_mouse_positions();
+    if !earlier.is_empty() {
+        extra["coalescedPositions"] = json!(
+            earlier.iter().map(|p| [f32::from(p.x), f32::from(p.y)]).collect::<Vec<_>>()
+        );
+    }
     extra
 }
 
