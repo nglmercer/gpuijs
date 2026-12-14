@@ -305,6 +305,16 @@ impl Scene {
         self.groups.iter().any(|g| g.effect.blend != BlendMode::Normal)
     }
 
+    /// gpuijs patch: whether a group's subtree contains a non-normal blend. Such a group
+    /// still needs offscreen isolation even when its own composite effect is degraded away.
+    pub(crate) fn group_has_blended_descendant(&self, index: usize) -> bool {
+        let end = self.groups[index].end;
+        self.groups[index + 1..]
+            .iter()
+            .take_while(|group| group.start < end)
+            .any(|group| group.effect.blend != BlendMode::Normal)
+    }
+
     /// gpuijs patch: the groups drawing `order`, outermost first.
     pub(crate) fn groups_at(&self, order: DrawOrder) -> impl Iterator<Item = (usize, GroupEffect)> + '_ {
         let started = self.groups.partition_point(|g| g.start <= order);

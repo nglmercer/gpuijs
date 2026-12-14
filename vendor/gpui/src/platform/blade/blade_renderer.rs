@@ -1397,6 +1397,7 @@ impl BladeRenderer {
     fn degrade_group_effect(
         mut effect: GroupEffect,
         degrade_software_effects: bool,
+        has_blended_descendant: bool,
     ) -> Option<GroupEffect> {
         if degrade_software_effects
             && let Some((filter, _)) = &mut effect.filter
@@ -1413,14 +1414,15 @@ impl BladeRenderer {
             }
         }
         // A group that only blurred its contents has no composite effect left after software
-        // degradation. Draw its primitives directly instead of paying for an offscreen copy.
+        // degradation. Draw its primitives directly instead of paying for an offscreen copy,
+        // unless a blended descendant still needs the group's isolation from outside pixels.
         let identity = effect.opacity == 1.0
             && effect.transform == TransformationMatrix::unit()
             && effect.filter.is_none()
             && effect.clip.is_none()
             && effect.mask.is_none()
             && effect.blend == crate::BlendMode::Normal;
-        (!(degrade_software_effects && identity)).then_some(effect)
+        (!(degrade_software_effects && identity && !has_blended_descendant)).then_some(effect)
     }
 
     /// Clears the region a group will paint and sample, so its texture can be reused
@@ -1935,6 +1937,7 @@ impl BladeRenderer {
         // which is composited into the enclosing group's texture (or the surface) with the
         // group's effect when the group's batches end. Groups nested deeper draw unaffected.
         let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
+        let mut blended_descendants = std::collections::HashMap::new();
         let mut current_target = frame_view;
         profiling::scope!("render pass");
         // gpuijs patch: backdrops are drawn between batches, in draw order: each blurs what its
@@ -1963,8 +1966,16 @@ impl BladeRenderer {
             let mut next: Vec<(usize, GroupEffect)> = scene
                 .groups_at(order)
                 .filter_map(|(index, effect)| {
-                    Self::degrade_group_effect(effect, degrade_software_effects)
-                        .map(|effect| (index, effect))
+                    let has_blended_descendant = degrade_software_effects
+                        && *blended_descendants
+                            .entry(index)
+                            .or_insert_with(|| scene.group_has_blended_descendant(index));
+                    Self::degrade_group_effect(
+                        effect,
+                        degrade_software_effects,
+                        has_blended_descendant,
+                    )
+                    .map(|effect| (index, effect))
                 })
                 .collect();
             next.truncate(MAX_GROUP_DEPTH);

@@ -496,6 +496,9 @@ const pages: Record<string, ReactNode> = {
     <div style={{ position: 'fixed', inset: 0, backgroundColor: '#facc15', backgroundImage: 'linear-gradient(to right, rgba(17,24,39,.9) 18px, transparent 18px), linear-gradient(to bottom, rgba(17,24,39,.35) 18px, transparent 18px)', backgroundSize: '36px 36px' }}>
       <div style={{ position: 'absolute', inset: 36, backdropFilter: 'blur(14px)', background: 'rgba(255,255,255,.24)' }} />
       <div style={{ position: 'absolute', left: 90, top: 90, width: 520, height: 310, filter: 'blur(8px)', backgroundColor: '#3b82f6', backgroundImage: 'linear-gradient(to right, rgba(239,68,68,.9) 12px, transparent 12px), linear-gradient(to bottom, rgba(34,197,94,.75) 12px, transparent 12px)', backgroundSize: '24px 24px' }} />
+      <div style={{ position: 'absolute', right: 90, top: 90, width: 180, height: 110, filter: 'blur(3px)', background: '#22c55e' }}>
+        <div style={{ position: 'absolute', inset: 24, background: '#ef4444', mixBlendMode: 'difference' }} />
+      </div>
       <div style={{ position: 'absolute', right: 90, bottom: 90, width: 360, height: 220, filter: 'drop-shadow(24px 24px 18px rgba(0,0,0,.75))', background: '#ec4899' }} />
       <div style={{ position: 'absolute', left: 120, bottom: 100, width: 280, height: 130, background: '#60a5fa', boxShadow: '0 0 30px 14px rgba(15,23,42,.8)' }} />
     </div>
