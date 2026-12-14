@@ -1421,6 +1421,7 @@ impl BladeRenderer {
             && effect.filter.is_none()
             && effect.clip.is_none()
             && effect.mask.is_none()
+            && effect.content_mask.corner_radii == Corners::default()
             && effect.blend == crate::BlendMode::Normal;
         (!(degrade_software_effects && identity && !needs_blend_isolation)).then_some(effect)
     }

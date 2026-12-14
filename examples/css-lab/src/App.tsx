@@ -499,6 +499,13 @@ const pages: Record<string, ReactNode> = {
       <div style={{ position: 'absolute', right: 90, top: 90, width: 180, height: 110, filter: 'blur(3px)', background: '#22c55e' }}>
         <div style={{ position: 'absolute', inset: 24, background: '#ef4444', mixBlendMode: 'difference' }} />
       </div>
+      <div style={{ position: 'absolute', right: 90, top: 220, width: 180, height: 110, borderRadius: 36, overflow: 'hidden', background: '#0f172a' }}>
+        <div style={{ position: 'absolute', inset: 0, filter: 'blur(1px)', background: '#22c55e' }}>
+          <div style={{ position: 'absolute', inset: 4, overflow: 'hidden' }}>
+            <div style={{ position: 'absolute', inset: 0, background: '#ef4444', mixBlendMode: 'difference' }} />
+          </div>
+        </div>
+      </div>
       <div style={{ position: 'absolute', right: 90, bottom: 90, width: 360, height: 220, filter: 'drop-shadow(24px 24px 18px rgba(0,0,0,.75))', background: '#ec4899' }} />
       <div style={{ position: 'absolute', left: 120, bottom: 100, width: 280, height: 130, background: '#60a5fa', boxShadow: '0 0 30px 14px rgba(15,23,42,.8)' }} />
     </div>
