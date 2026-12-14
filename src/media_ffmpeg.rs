@@ -666,10 +666,24 @@ fn probe(src: &str) -> Result<Metadata> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .context("start ffprobe")?;
+    // Drain both pipes on threads while polling: a file with many streams can fill
+    // the pipe buffer, and ffprobe would block on write and never exit to be reaped.
+    let mut child_stdout = child.stdout.take().expect("piped ffprobe stdout");
+    let mut child_stderr = child.stderr.take().expect("piped ffprobe stderr");
+    let stdout_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut child_stdout, &mut data);
+        data
+    });
+    let stderr_thread = thread::spawn(move || {
+        let mut data = Vec::new();
+        let _ = std::io::Read::read_to_end(&mut child_stderr, &mut data);
+        data
+    });
     let deadline = Instant::now() + PROBE_PROCESS_TIMEOUT;
-    loop {
+    let status = loop {
         match child.try_wait().context("wait for ffprobe")? {
-            Some(_) => break,
+            Some(status) => break status,
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -677,16 +691,14 @@ fn probe(src: &str) -> Result<Metadata> {
             }
             None => thread::sleep(Duration::from_millis(20)),
         }
-    }
-    let output = child.wait_with_output().context("read ffprobe output")?;
-    if !output.status.success() {
-        bail!(
-            "ffprobe failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
+    };
+    let stdout = stdout_thread.join().unwrap_or_default();
+    let stderr = stderr_thread.join().unwrap_or_default();
+    if !status.success() {
+        bail!("ffprobe failed: {}", String::from_utf8_lossy(&stderr).trim());
     }
     let probe: ProbeOutput =
-        serde_json::from_slice(&output.stdout).context("parse ffprobe output")?;
+        serde_json::from_slice(&stdout).context("parse ffprobe output")?;
     let video = probe.streams.iter().find(|stream| {
         stream.codec_type.as_deref() == Some("video")
             && stream
