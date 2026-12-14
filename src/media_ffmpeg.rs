@@ -1110,10 +1110,13 @@ impl Player {
     }
 
     /// The element is back in the document: decoders may run again, so a paused seek decodes
-    /// its frame and play() restarts playback. Nothing spawns here — a paused element keeps
-    /// its frame and position until then.
+    /// its frame and play() restarts playback. A frame still pending from before the removal
+    /// is decoded now; otherwise a paused element keeps its frame and position until then.
     pub fn reattach(&mut self) {
         self.decoders_released = false;
+        if self.awaiting_frame && self.decoder.is_none() {
+            self.restart_decoder(self.position);
+        }
     }
 
     pub fn seek(&mut self, seconds: f64) {
@@ -1392,7 +1395,9 @@ impl Player {
             }
             return true;
         }
-        self.awaiting_frame
+        // A detached element whose decoders were released has no frame coming; reporting
+        // busy would redraw the window forever for a removal that can no longer deliver one.
+        self.awaiting_frame && !self.decoders_released
     }
 }
 
@@ -1974,6 +1979,35 @@ mod tests {
     }
 
     #[test]
+    #[test]
+    fn detached_paused_video_does_not_stay_busy() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_video() else { return };
+        let mut player = Player::open(path.to_str().unwrap(), true).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        // A paused video before its first frame is busy: that frame is still coming.
+        assert!(player.awaiting_frame);
+        assert!(player.poll(&mut events), "attached player waits for its frame");
+        // Removal releases the decoder, so the frame can never arrive: reporting busy
+        // would redraw the window forever.
+        player.pause_and_release();
+        assert!(player.awaiting_frame, "the pending frame is still owed");
+        assert!(!player.poll(&mut events), "detached player must not stay busy");
+        // Re-insertion decodes the owed frame again.
+        player.reattach();
+        assert!(player.decoder.is_some(), "reattach restarts the pending frame's decoder");
+        assert!(player.poll(&mut events), "reattached player is busy until the frame");
+        remove_test_file(&path);
+    }
+
     fn pause_and_release_drops_decoders_and_keeps_position() {
         let _audio_guard = audio_test_guard();
         let Some(path) = test_audio_duration(2.0) else { return };
