@@ -336,6 +336,12 @@ impl WaylandWindowState {
         self.xdg_surface = xdg_surface;
         self.toplevel = toplevel;
         self.viewport = viewport;
+        if let Some(viewport) = &self.viewport {
+            viewport.set_destination(
+                self.bounds.size.width.0 as i32,
+                self.bounds.size.height.0 as i32,
+            );
+        }
         if had_blur && let Some(blur_manager) = self.globals.blur_manager.as_ref() {
             let blur = blur_manager.create(&self.surface, &self.globals.qh, ());
             blur.commit();
