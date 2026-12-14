@@ -174,6 +174,16 @@ function AudioCard() {
     a.addEventListener("ended", () => add("beep ended"))
     a.play()
   }
+  // Removing a playing element pauses it, as in a browser: the host releases its decoders.
+  const removeWhilePlaying = () => {
+    const a = document.createElement("audio")
+    a.src = "/tone.m4a"
+    a.addEventListener("play", () => add("remove-probe play"))
+    a.addEventListener("pause", () => add("remove-probe paused"))
+    document.body.appendChild(a)
+    a.play()
+    setTimeout(() => a.remove(), 1200)
+  }
   return (
     <section className="card">
       <h2>Audio</h2>
@@ -191,6 +201,7 @@ function AudioCard() {
         <button className="tone-play" onClick={() => tone.current!.play()}>tone.play()</button>
         <button className="tone-pause" onClick={() => tone.current!.pause()}>tone.pause()</button>
         <button className="tone-seek" onClick={() => (tone.current!.currentTime = 0.2)}>tone.currentTime = 0.2</button>
+        <button className="remove-while-playing" onClick={removeWhilePlaying}>remove while playing</button>
         <div className={`audio-state ${playing ? "on" : "off"}`}>{time.toFixed(2)}s</div>
       </div>
       <div className="log">
