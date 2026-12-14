@@ -70,6 +70,9 @@ struct Metadata {
     duration: f64,
     has_video: bool,
     has_audio: bool,
+    /// Media time at which the first audio stream starts. Raw PCM carries no
+    /// timestamps, so the decoder path has to restore this lead-in itself.
+    audio_start: f64,
 }
 
 struct Decoder {
@@ -104,9 +107,18 @@ struct AudioState {
     muted: bool,
     playing: bool,
     eof: bool,
-    /// Device samples actually consumed from the decoded PCM queue. This is test
-    /// evidence that the platform output callback is servicing the stream.
+    /// Silent lead-in restored from the stream timestamp, in output frames.
+    silence_frames: usize,
+    /// Media time represented by output sample zero.
+    media_start: f64,
+    /// Playback rate used to convert consumed output time back to media time.
+    rate: f64,
+    /// Device samples actually consumed by the output callback. This is the
+    /// playback position of drained audio, including silence and underruns.
     consumed_samples: u64,
+    /// Decoded PCM samples consumed by the output callback. This is test evidence
+    /// that real media data reaches the platform output rather than mere silence.
+    decoded_samples: u64,
     shutdown: bool,
     /// Incremented for every seek/restart so a dying decoder cannot write stale PCM.
     epoch: u64,
@@ -201,7 +213,11 @@ impl AudioSink {
             muted,
             playing: false,
             eof: false,
+            silence_frames: 0,
+            media_start: 0.0,
+            rate: 1.0,
             consumed_samples: 0,
+            decoded_samples: 0,
             shutdown: false,
             epoch: 0,
         }));
@@ -230,11 +246,16 @@ impl AudioSink {
         })
     }
 
-    fn restart(&mut self, src: &str, start: f64, rate: f64) -> Result<()> {
+    fn restart(&mut self, src: &str, start: f64, rate: f64, audio_start: f64) -> Result<()> {
         self.decoder = None;
         let epoch = if let Ok(mut state) = self.state.lock() {
             state.samples.clear();
             state.eof = false;
+            state.consumed_samples = 0;
+            state.decoded_samples = 0;
+            state.media_start = start;
+            state.rate = rate;
+            state.silence_frames = audio_silence_frames(start, rate, audio_start, self.sample_rate);
             state.epoch += 1;
             state.epoch
         } else {
@@ -298,8 +319,16 @@ impl AudioSink {
     fn eof(&self) -> bool {
         self.state
             .lock()
-            .map(|state| state.eof && state.samples.is_empty())
+            .map(|state| state.eof && state.samples.is_empty() && state.silence_frames == 0)
             .unwrap_or(false)
+    }
+
+    fn media_time(&self) -> Option<f64> {
+        self.state.lock().ok().map(|state| {
+            let output_seconds =
+                state.consumed_samples as f64 / (self.channels as f64 * self.sample_rate as f64);
+            state.media_start + output_seconds * state.rate
+        })
     }
 
     fn has_decoder(&self) -> bool {
@@ -327,17 +356,28 @@ where
                     return;
                 };
                 for frame in data.chunks_mut(channels) {
+                    let silent_frame = state.playing && state.silence_frames > 0;
+                    if silent_frame {
+                        state.silence_frames -= 1;
+                    }
                     for output in frame.iter_mut() {
                         let sample = if state.playing {
-                            let mut sample = 0.0;
-                            if let Some(decoded) = state.samples.pop_front() {
-                                state.consumed_samples += 1;
-                                sample = decoded;
-                            }
+                            // Output time advances even through an underrun; counting every
+                            // consumed device sample keeps end-of-media behind drained audio
+                            // instead of behind merely queued audio.
+                            state.consumed_samples += 1;
+                            let decoded = if silent_frame {
+                                0.0
+                            } else if let Some(decoded) = state.samples.pop_front() {
+                                state.decoded_samples += 1;
+                                decoded
+                            } else {
+                                0.0
+                            };
                             if state.muted {
                                 0.0
                             } else {
-                                sample * state.volume
+                                decoded * state.volume
                             }
                         } else {
                             0.0
@@ -351,6 +391,11 @@ where
         )
         .context("build audio output stream")?;
     Ok(stream)
+}
+
+fn audio_silence_frames(start: f64, rate: f64, audio_start: f64, sample_rate: u32) -> usize {
+    let lead = (audio_start - start).max(0.0);
+    (lead / rate * sample_rate as f64).round() as usize
 }
 
 fn atempo_filter(rate: f64) -> String {
@@ -473,6 +518,7 @@ struct ProbeStream {
     height: Option<u32>,
     avg_frame_rate: Option<String>,
     duration: Option<String>,
+    start_time: Option<String>,
     disposition: Option<ProbeDisposition>,
 }
 
@@ -520,7 +566,7 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
-        .arg("stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration")
+        .arg("stream=codec_type,width,height,avg_frame_rate,duration,start_time:stream_disposition=attached_pic:format=duration")
         .arg("-of")
         .arg("json")
         .arg(src)
@@ -572,6 +618,10 @@ fn probe(src: &str) -> Result<Metadata> {
     .or_else(|| video.and_then(|video| seconds(video.duration.as_deref())))
     .or_else(|| audio.and_then(|audio| seconds(audio.duration.as_deref())))
     .unwrap_or(f64::NAN);
+    let audio_start = audio
+        .and_then(|audio| seconds(audio.start_time.as_deref()))
+        .unwrap_or(0.0)
+        .max(0.0);
     Ok(Metadata {
         width,
         height,
@@ -579,6 +629,7 @@ fn probe(src: &str) -> Result<Metadata> {
         duration,
         has_video: video.is_some(),
         has_audio: audio.is_some(),
+        audio_start,
     })
 }
 
@@ -742,7 +793,7 @@ impl Player {
                 }
             }
             if let Some(audio) = &mut self.audio {
-                match audio.restart(&self.src, start, self.rate) {
+                match audio.restart(&self.src, start, self.rate, metadata.audio_start) {
                     Ok(()) if self.playing => audio.play(),
                     Ok(()) => {}
                     Err(error) => {
@@ -1189,6 +1240,38 @@ mod tests {
         Some((path, image))
     }
 
+    fn test_delayed_audio_video() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg delayed-audio test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=10:duration=2")
+            .arg("-itsoffset")
+            .arg("0.7")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1.2")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
     #[test]
     fn ffmpeg_player_loads_metadata_and_a_frame() {
         let _audio_guard = audio_test_guard();
@@ -1293,6 +1376,29 @@ mod tests {
     }
 
     #[test]
+    fn ffmpeg_probe_preserves_delayed_audio_start() {
+        let Some(path) = test_delayed_audio_video() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio);
+        assert!(
+            metadata.audio_start > 0.45 && metadata.audio_start < 0.9,
+            "audio_start {}",
+            metadata.audio_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn delayed_audio_silence_covers_only_the_remaining_lead_in() {
+        assert_eq!(audio_silence_frames(0.0, 1.0, 0.7, 48_000), 33_600);
+        assert_eq!(audio_silence_frames(0.2, 1.0, 0.7, 48_000), 24_000);
+        assert_eq!(audio_silence_frames(0.2, 2.0, 0.7, 48_000), 12_000);
+        assert_eq!(audio_silence_frames(0.8, 1.0, 0.7, 48_000), 0);
+    }
+
+    #[test]
     fn ffmpeg_audio_reaches_the_output_callback() {
         let _audio_guard = audio_test_guard();
         let Some(path) = test_audio() else { return };
@@ -1301,13 +1407,13 @@ mod tests {
             remove_test_file(&path);
             return;
         };
-        sink.restart(path.to_str().unwrap(), 0.0, 1.0).unwrap();
+        sink.restart(path.to_str().unwrap(), 0.0, 1.0, 0.0).unwrap();
         sink.play();
-        let initial = sink.state.lock().unwrap().consumed_samples;
+        let initial = sink.state.lock().unwrap().decoded_samples;
         let mut consumed = initial;
         for _ in 0..150 {
             thread::sleep(Duration::from_millis(10));
-            consumed = sink.state.lock().unwrap().consumed_samples;
+            consumed = sink.state.lock().unwrap().decoded_samples;
             if consumed > initial {
                 break;
             }
