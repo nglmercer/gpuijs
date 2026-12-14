@@ -531,6 +531,7 @@ struct ProbeDisposition {
 #[derive(Deserialize)]
 struct ProbeFormat {
     duration: Option<String>,
+    start_time: Option<String>,
 }
 
 fn ffmpeg() -> String {
@@ -567,7 +568,7 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
-        .arg("stream=codec_type,width,height,avg_frame_rate,duration,start_time:stream_disposition=attached_pic:format=duration")
+        .arg("stream=codec_type,width,height,avg_frame_rate,duration,start_time:stream_disposition=attached_pic:format=duration,start_time")
         .arg("-of")
         .arg("json")
         .arg(src)
@@ -619,10 +620,27 @@ fn probe(src: &str) -> Result<Metadata> {
     .or_else(|| video.and_then(|video| seconds(video.duration.as_deref())))
     .or_else(|| audio.and_then(|audio| seconds(audio.duration.as_deref())))
     .unwrap_or(f64::NAN);
+    let stream_start = video
+        .into_iter()
+        .chain(audio)
+        .filter_map(|stream| seconds(stream.start_time.as_deref()))
+        .reduce(f64::min);
+    let container_start = seconds(
+        probe
+            .format
+            .as_ref()
+            .and_then(|format| format.start_time.as_deref()),
+    )
+    .or(stream_start)
+    .unwrap_or(0.0)
+    .max(0.0);
+    // Container timestamps are not necessarily zero-based. MPEG-TS often starts
+    // every stream near 1.4s; only a stream's offset relative to the container
+    // start is an actual lead-in in the media timeline.
     let audio_start = audio
         .and_then(|audio| seconds(audio.start_time.as_deref()))
-        .unwrap_or(0.0)
-        .max(0.0);
+        .map(|start| (start - container_start).max(0.0))
+        .unwrap_or(0.0);
     Ok(Metadata {
         width,
         height,
@@ -1377,6 +1395,36 @@ mod tests {
         Some(path)
     }
 
+    fn test_positive_timestamp_transport_stream() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg MPEG-TS timestamp test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("ts");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=10:duration=1")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
     #[test]
     fn ffmpeg_player_loads_metadata_and_a_frame() {
         let _audio_guard = audio_test_guard();
@@ -1523,6 +1571,21 @@ mod tests {
         assert!(
             metadata.audio_start > 0.45 && metadata.audio_start < 0.9,
             "audio_start {}",
+            metadata.audio_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_probe_does_not_treat_container_offset_as_audio_lead_in() {
+        let Some(path) = test_positive_timestamp_transport_stream() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio);
+        assert!(
+            metadata.audio_start < 0.1,
+            "container offset became audio lead-in: {}",
             metadata.audio_start
         );
         remove_test_file(&path);
