@@ -1,27 +1,35 @@
-//! `<video>` playback on non-macOS platforms through an FFmpeg executable.
+//! `<video>` and `<audio>` playback on non-macOS platforms through FFmpeg executables.
 //!
-//! This is the first non-macOS decoding backend. FFmpeg does demuxing and video decoding;
-//! gpuijs consumes tightly packed NV12 frames from its stdout and advances them on a playback
-//! clock. Audio output is still a separate follow-up, so video sound and `<audio>` elements are
-//! not audible yet.
+//! FFmpeg does demuxing and decoding. gpuijs consumes tightly packed NV12 video frames from one
+//! decoder process and interleaved floating-point PCM from another. Video advances on the media
+//! playback clock while cpal writes the matching PCM stream to the platform's default output.
 
+use std::collections::VecDeque;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use anyhow::{bail, Context as _, Result};
+use anyhow::{Context as _, Result, bail};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, OutputCallbackInfo, SampleFormat, SizedSample};
 use gpui::VideoFrame;
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 /// How often a playing element's `timeupdate` goes to JS, as browsers fire it.
 const TIME_UPDATES: f64 = 0.25;
 /// Decode-ahead allowed by the bounded frame channel. At 1080p NV12 this is about 12 MiB.
 const QUEUED_FRAMES: usize = 4;
 const DEFAULT_FPS: f64 = 30.0;
+/// PCM queued ahead of the output device. Larger values improve underrun
+/// resistance; smaller values reduce how much stale audio a seek must discard.
+const AUDIO_BUFFER_SECONDS: usize = 1;
+/// Device callback granularity requested where the backend exposes a range.
+/// About 46 ms at 44.1 kHz, small enough that pause and seek remain responsive.
+const AUDIO_OUTPUT_FRAMES: u32 = 2048;
 
 pub struct Player {
     /// What it plays: a local file path or an http(s) URL understood by FFmpeg.
@@ -33,6 +41,12 @@ pub struct Player {
     probing: Option<Receiver<Result<Metadata>>>,
     pending_error: Option<String>,
     decoder: Option<Decoder>,
+    audio: Option<AudioSink>,
+    /// Set after output-device or audio-decoder startup fails, so seeks do not
+    /// keep spawning failing decoder processes.
+    audio_unavailable: bool,
+    /// Whether this player backs a `<video>` element rather than `<audio>`.
+    video: bool,
     /// Wall-clock playback start and the media position at that instant.
     started: Option<(Instant, f64)>,
     position: f64,
@@ -54,6 +68,8 @@ struct Metadata {
     height: u32,
     fps: f64,
     duration: f64,
+    has_video: bool,
+    has_audio: bool,
 }
 
 struct Decoder {
@@ -70,6 +86,377 @@ impl Drop for Decoder {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+struct AudioSink {
+    stream: Option<Arc<Mutex<cpal::Stream>>>,
+    stream_started: bool,
+    state: Arc<Mutex<AudioState>>,
+    decoder: Option<AudioDecoder>,
+    sample_rate: u32,
+    channels: usize,
+}
+
+struct AudioState {
+    samples: VecDeque<f32>,
+    volume: f32,
+    muted: bool,
+    playing: bool,
+    eof: bool,
+    /// Device samples actually consumed from the decoded PCM queue. This is test
+    /// evidence that the platform output callback is servicing the stream.
+    consumed_samples: u64,
+    shutdown: bool,
+    /// Incremented for every seek/restart so a dying decoder cannot write stale PCM.
+    epoch: u64,
+}
+
+struct AudioDecoder {
+    child: Child,
+}
+
+impl Drop for AudioDecoder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Drop for AudioSink {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.shutdown = true;
+            state.playing = false;
+        }
+        self.decoder = None;
+        // cpal teardown joins the backend worker and can block indefinitely
+        // when the platform audio server stops responding (WSLg's RDP sink is
+        // one example). Move final stream ownership to a detached thread so a
+        // stalled audio server cannot freeze the UI during element cleanup.
+        if let Some(stream) = self.stream.take() {
+            thread::spawn(move || drop(stream));
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn ensure_pulse_cookie() {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    if std::env::var_os("PULSE_COOKIE").is_some() {
+        return;
+    }
+    let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) else {
+        return;
+    };
+    let cookie = home.join(".config/pulse/cookie");
+    if cookie.exists() || home.join(".pulse-cookie").exists() {
+        return;
+    }
+    let Some(parent) = cookie.parent() else {
+        return;
+    };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let mut bytes = [0; 256];
+    let Ok(mut random) = std::fs::File::open("/dev/urandom") else {
+        return;
+    };
+    if random.read_exact(&mut bytes).is_err() {
+        return;
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(cookie)
+    {
+        let _ = file.write_all(&bytes);
+    }
+}
+
+impl AudioSink {
+    fn new(volume: f64, muted: bool) -> Result<AudioSink> {
+        // WSLg's Pulse server rejects an empty authentication cookie. libpulse
+        // clients create a user cookie on first use; do the same so the pure-Rust
+        // cpal client can connect there as well.
+        #[cfg(target_os = "linux")]
+        ensure_pulse_cookie();
+        let device = cpal::default_host()
+            .default_output_device()
+            .context("no default audio output device")?;
+        let supported = device
+            .default_output_config()
+            .context("default audio output device has no output configuration")?;
+        let mut config = supported.config();
+        if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+            config.buffer_size = cpal::BufferSize::Fixed(AUDIO_OUTPUT_FRAMES.clamp(*min, *max));
+        }
+        let state = Arc::new(Mutex::new(AudioState {
+            samples: VecDeque::new(),
+            volume: volume as f32,
+            muted,
+            playing: false,
+            eof: false,
+            consumed_samples: 0,
+            shutdown: false,
+            epoch: 0,
+        }));
+        let stream = match supported.sample_format() {
+            SampleFormat::I8 => build_audio_stream::<i8>(&device, config, state.clone()),
+            SampleFormat::I16 => build_audio_stream::<i16>(&device, config, state.clone()),
+            SampleFormat::I24 => build_audio_stream::<cpal::I24>(&device, config, state.clone()),
+            SampleFormat::I32 => build_audio_stream::<i32>(&device, config, state.clone()),
+            SampleFormat::I64 => build_audio_stream::<i64>(&device, config, state.clone()),
+            SampleFormat::U8 => build_audio_stream::<u8>(&device, config, state.clone()),
+            SampleFormat::U16 => build_audio_stream::<u16>(&device, config, state.clone()),
+            SampleFormat::U24 => build_audio_stream::<cpal::U24>(&device, config, state.clone()),
+            SampleFormat::U32 => build_audio_stream::<u32>(&device, config, state.clone()),
+            SampleFormat::U64 => build_audio_stream::<u64>(&device, config, state.clone()),
+            SampleFormat::F32 => build_audio_stream::<f32>(&device, config, state.clone()),
+            SampleFormat::F64 => build_audio_stream::<f64>(&device, config, state.clone()),
+            format => bail!("unsupported audio output sample format {format}"),
+        }?;
+        Ok(AudioSink {
+            stream: Some(Arc::new(Mutex::new(stream))),
+            stream_started: false,
+            state,
+            decoder: None,
+            sample_rate: config.sample_rate,
+            channels: config.channels as usize,
+        })
+    }
+
+    fn restart(&mut self, src: &str, start: f64, rate: f64) -> Result<()> {
+        self.decoder = None;
+        let epoch = if let Ok(mut state) = self.state.lock() {
+            state.samples.clear();
+            state.eof = false;
+            state.epoch += 1;
+            state.epoch
+        } else {
+            0
+        };
+        self.decoder = Some(AudioDecoder::spawn(
+            src,
+            start,
+            rate,
+            self.sample_rate,
+            self.channels,
+            self.state.clone(),
+            epoch,
+        )?);
+        Ok(())
+    }
+
+    fn play(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.playing = true;
+        }
+        // Backend cork/uncork operations wait for the audio server. Start the
+        // stream once on a detached thread; afterwards the callback itself
+        // gates playback, so pause/seek remain responsive even if the server
+        // stalls. This intentionally keeps the device stream open while
+        // logically paused, at the cost of a silent callback.
+        if !self.stream_started {
+            self.stream_started = true;
+            if let Some(stream) = self.stream.as_ref().map(Arc::clone) {
+                thread::spawn(move || {
+                    let result = stream
+                        .lock()
+                        .map_err(|_| anyhow::anyhow!("audio stream state is poisoned"))
+                        .and_then(|stream| stream.play().map_err(anyhow::Error::from));
+                    if let Err(error) = result {
+                        eprintln!("[gpuijs] failed to start audio output: {error:#}");
+                    }
+                });
+            }
+        }
+    }
+
+    fn pause(&mut self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.playing = false;
+        }
+    }
+
+    fn set_volume(&mut self, volume: f64) {
+        if let Ok(mut state) = self.state.lock() {
+            state.volume = volume as f32;
+        }
+    }
+
+    fn set_muted(&mut self, muted: bool) {
+        if let Ok(mut state) = self.state.lock() {
+            state.muted = muted;
+        }
+    }
+
+    fn eof(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| state.eof && state.samples.is_empty())
+            .unwrap_or(false)
+    }
+
+    fn has_decoder(&self) -> bool {
+        self.decoder.is_some()
+    }
+}
+
+fn build_audio_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    state: Arc<Mutex<AudioState>>,
+) -> Result<cpal::Stream>
+where
+    T: SizedSample + FromSample<f32>,
+{
+    let channels = config.channels as usize;
+    let stream = device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _: &OutputCallbackInfo| {
+                let Ok(mut state) = state.lock() else {
+                    for sample in data.iter_mut() {
+                        *sample = T::from_sample(0.0);
+                    }
+                    return;
+                };
+                for frame in data.chunks_mut(channels) {
+                    for output in frame.iter_mut() {
+                        let sample = if state.playing {
+                            let mut sample = 0.0;
+                            if let Some(decoded) = state.samples.pop_front() {
+                                state.consumed_samples += 1;
+                                sample = decoded;
+                            }
+                            if state.muted {
+                                0.0
+                            } else {
+                                sample * state.volume
+                            }
+                        } else {
+                            0.0
+                        };
+                        *output = T::from_sample(sample);
+                    }
+                }
+            },
+            |error| eprintln!("[gpuijs] audio output stream error: {error}"),
+            Some(Duration::from_secs(1)),
+        )
+        .context("build audio output stream")?;
+    Ok(stream)
+}
+
+fn atempo_filter(rate: f64) -> String {
+    // FFmpeg's atempo accepts 0.5..=100. Chain factors for slower rates; the
+    // media API currently clamps rates to 16x, so faster rates need no chain.
+    let mut remaining = rate.clamp(0.1, 16.0);
+    let mut filters = Vec::new();
+    while remaining < 0.5 {
+        filters.push("atempo=0.5".to_owned());
+        remaining /= 0.5;
+    }
+    filters.push(format!("atempo={remaining:.9}"));
+    filters.join(",")
+}
+
+impl AudioDecoder {
+    fn spawn(
+        src: &str,
+        start: f64,
+        rate: f64,
+        sample_rate: u32,
+        channels: usize,
+        state: Arc<Mutex<AudioState>>,
+        epoch: u64,
+    ) -> Result<AudioDecoder> {
+        let mut command = Command::new(ffmpeg());
+        command.arg("-nostdin").arg("-v").arg("error");
+        if start > 0.0 {
+            command.arg("-ss").arg(format!("{start:.3}"));
+        }
+        command
+            .arg("-i")
+            .arg(src)
+            .arg("-map")
+            .arg("0:a:0")
+            .arg("-vn")
+            .arg("-af")
+            .arg(atempo_filter(rate))
+            .arg("-f")
+            .arg("f32le")
+            .arg("-acodec")
+            .arg("pcm_f32le")
+            .arg("-ar")
+            .arg(sample_rate.to_string())
+            .arg("-ac")
+            .arg(channels.to_string())
+            .arg("pipe:1")
+            .arg("-loglevel")
+            .arg("error")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            command.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = command.spawn().context("start ffmpeg audio decoder")?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .context("ffmpeg audio decoder has no stdout")?;
+        let frame_bytes = channels * std::mem::size_of::<f32>();
+        let chunk_bytes = frame_bytes * 1024;
+        let capacity = sample_rate as usize * channels * AUDIO_BUFFER_SECONDS;
+        thread::spawn(move || {
+            let mut pending = Vec::with_capacity(chunk_bytes + 3);
+            'decode: loop {
+                let mut data = vec![0; chunk_bytes];
+                let read = match stdout.read(&mut data) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => read,
+                };
+                pending.extend_from_slice(&data[..read]);
+                while pending.len() >= 4 {
+                    let mut wait = false;
+                    if let Ok(mut state) = state.lock() {
+                        if state.shutdown || state.epoch != epoch {
+                            break 'decode;
+                        }
+                        let available = capacity.saturating_sub(state.samples.len());
+                        if available == 0 {
+                            wait = true;
+                        } else {
+                            let complete = pending.len() - pending.len() % 4;
+                            let bytes = complete.min(available * 4);
+                            let drained: Vec<u8> = pending.drain(..bytes).collect();
+                            state.samples.extend(drained.chunks_exact(4).map(|bytes| {
+                                f32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+                            }));
+                        }
+                    } else {
+                        break 'decode;
+                    }
+                    if wait {
+                        thread::sleep(Duration::from_millis(2));
+                    }
+                }
+            }
+            if let Ok(mut state) = state.lock() {
+                if !state.shutdown && state.epoch == epoch {
+                    state.eof = true;
+                }
+            }
+        });
+        Ok(AudioDecoder { child })
     }
 }
 
@@ -144,15 +531,23 @@ fn probe(src: &str) -> Result<Metadata> {
     let video = probe
         .streams
         .iter()
-        .find(|stream| stream.codec_type.as_deref() == Some("video"))
-        .context("the source has no video stream")?;
-    let (width, height) = match (video.width, video.height) {
-        (Some(width), Some(height)) if width > 0 && height > 0 => (width, height),
-        _ => bail!("the video stream has no dimensions"),
+        .find(|stream| stream.codec_type.as_deref() == Some("video"));
+    let audio = probe
+        .streams
+        .iter()
+        .find(|stream| stream.codec_type.as_deref() == Some("audio"));
+    if video.is_none() && audio.is_none() {
+        bail!("the source has no audio or video stream");
+    }
+    let (width, height) = match video {
+        Some(video) => match (video.width, video.height) {
+            (Some(width), Some(height)) if width > 0 && height > 0 => (width, height),
+            _ => bail!("the video stream has no dimensions"),
+        },
+        None => (0, 0),
     };
     let fps = video
-        .avg_frame_rate
-        .as_deref()
+        .and_then(|video| video.avg_frame_rate.as_deref())
         .and_then(rational)
         .filter(|fps| fps.is_finite() && *fps > 0.0)
         .unwrap_or(DEFAULT_FPS)
@@ -163,13 +558,16 @@ fn probe(src: &str) -> Result<Metadata> {
             .as_ref()
             .and_then(|format| format.duration.as_deref()),
     )
-    .or_else(|| seconds(video.duration.as_deref()))
+    .or_else(|| video.and_then(|video| seconds(video.duration.as_deref())))
+    .or_else(|| audio.and_then(|audio| seconds(audio.duration.as_deref())))
     .unwrap_or(f64::NAN);
     Ok(Metadata {
         width,
         height,
         fps,
         duration,
+        has_video: video.is_some(),
+        has_audio: audio.is_some(),
     })
 }
 
@@ -220,13 +618,15 @@ impl Decoder {
         let chroma_height = height.div_ceil(2);
         let frame_size = width * height + chroma_width * chroma_height * 2;
         let (tx, rx) = mpsc::sync_channel(QUEUED_FRAMES);
-        thread::spawn(move || loop {
-            let mut data = vec![0; frame_size];
-            if stdout.read_exact(&mut data).is_err() {
-                break;
-            }
-            if tx.send(data).is_err() {
-                break;
+        thread::spawn(move || {
+            loop {
+                let mut data = vec![0; frame_size];
+                if stdout.read_exact(&mut data).is_err() {
+                    break;
+                }
+                if tx.send(data).is_err() {
+                    break;
+                }
             }
         });
         Ok(Decoder {
@@ -271,6 +671,9 @@ impl Player {
             probing: None,
             pending_error: None,
             decoder: None,
+            audio: None,
+            audio_unavailable: false,
+            video,
             started: None,
             position: 0.0,
             playing: false,
@@ -283,10 +686,6 @@ impl Player {
             reported: 0.0,
             awaiting_frame: false,
         };
-        if !video {
-            player.pending_error = Some("audio output is not implemented yet".to_owned());
-            return Some(player);
-        }
         // Probing a network URL can take seconds, while `sync_media` runs during rendering.
         // Keep metadata loading asynchronous like the platform media backends.
         let (tx, rx) = mpsc::channel();
@@ -303,13 +702,47 @@ impl Player {
         let Some(metadata) = self.metadata.clone() else {
             return;
         };
-        match Decoder::spawn(&self.src, start, &metadata) {
-            Ok(decoder) => {
-                self.decoder = Some(decoder);
-                self.awaiting_frame = true;
+        if metadata.has_video {
+            match Decoder::spawn(&self.src, start, &metadata) {
+                Ok(decoder) => {
+                    self.decoder = Some(decoder);
+                    self.awaiting_frame = true;
+                }
+                Err(error) => {
+                    self.pending_error = Some(format!("{error:#}"));
+                }
             }
-            Err(error) => {
-                self.pending_error = Some(format!("{error:#}"));
+        } else {
+            self.awaiting_frame = false;
+        }
+        if metadata.has_audio && !self.audio_unavailable {
+            if self.audio.is_none() {
+                match AudioSink::new(self.volume, self.muted) {
+                    Ok(audio) => self.audio = Some(audio),
+                    Err(error) => {
+                        // A machine with no sound device can still use the visual media API.
+                        // Keep playback alive but do not repeatedly retry the device.
+                        eprintln!(
+                            "[gpuijs] audio output unavailable for {}: {error:#}",
+                            self.src
+                        );
+                        self.audio_unavailable = true;
+                    }
+                }
+            }
+            if let Some(audio) = &mut self.audio {
+                match audio.restart(&self.src, start, self.rate) {
+                    Ok(()) if self.playing => audio.play(),
+                    Ok(()) => {}
+                    Err(error) => {
+                        eprintln!(
+                            "[gpuijs] audio decoding unavailable for {}: {error:#}",
+                            self.src
+                        );
+                        self.audio = None;
+                        self.audio_unavailable = true;
+                    }
+                }
             }
         }
     }
@@ -340,11 +773,23 @@ impl Player {
             self.position = 0.0;
             self.restart_decoder(0.0);
         }
-        if self.decoder.is_none() {
+        let needs_restart = self.metadata.as_ref().is_some_and(|metadata| {
+            (metadata.has_video && self.decoder.is_none())
+                || (metadata.has_audio
+                    && !self.audio_unavailable
+                    && self
+                        .audio
+                        .as_ref()
+                        .map_or(true, |audio| !audio.has_decoder()))
+        });
+        if needs_restart {
             self.restart_decoder(self.position);
         }
         self.started = Some((Instant::now(), self.position));
         self.playing = true;
+        if let Some(audio) = &mut self.audio {
+            audio.play();
+        }
     }
 
     pub fn pause(&mut self) {
@@ -355,6 +800,9 @@ impl Player {
         self.position = self.raw_time();
         self.started = None;
         self.playing = false;
+        if let Some(audio) = &mut self.audio {
+            audio.pause();
+        }
     }
 
     pub fn seek(&mut self, seconds: f64) {
@@ -370,8 +818,10 @@ impl Player {
     }
 
     pub fn set_volume(&mut self, volume: f64) {
-        // Kept for the media API contract; audio output is a follow-up backend piece.
         self.volume = volume.clamp(0.0, 1.0);
+        if let Some(audio) = &mut self.audio {
+            audio.set_volume(self.volume);
+        }
     }
 
     pub fn set_rate(&mut self, rate: f64) {
@@ -380,10 +830,18 @@ impl Player {
         }
         self.reset_clock();
         self.rate = rate.clamp(0.1, 16.0);
+        // FFmpeg performs tempo conversion when decoding audio. Restart at the
+        // current position so the audio rate matches the media clock exactly.
+        if self.audio.as_ref().is_some_and(|audio| audio.has_decoder()) {
+            self.restart_decoder(self.position);
+        }
     }
 
     pub fn set_muted(&mut self, muted: bool) {
         self.muted = muted;
+        if let Some(audio) = &mut self.audio {
+            audio.set_muted(muted);
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -412,9 +870,11 @@ impl Player {
 
     /// The video's size in CSS px, once known.
     pub fn natural_size(&self) -> Option<(f32, f32)> {
-        self.metadata
-            .as_ref()
-            .map(|metadata| (metadata.width as f32, metadata.height as f32))
+        self.metadata.as_ref().and_then(|metadata| {
+            metadata
+                .has_video
+                .then_some((metadata.width as f32, metadata.height as f32))
+        })
     }
 
     fn ended(&self) -> bool {
@@ -479,12 +939,25 @@ impl Player {
                 match result {
                     Ok(Ok(metadata)) => {
                         self.probing = None;
+                        let supported = if self.video {
+                            metadata.has_video
+                        } else {
+                            metadata.has_audio
+                        };
+                        if !supported {
+                            self.failed = true;
+                            events.push(json!({ "event": "error" }));
+                            return false;
+                        }
                         self.metadata = Some(metadata);
                         self.restart_decoder(self.position);
                         if self.play_pending {
                             self.play_pending = false;
                             self.playing = true;
                             self.started = Some((Instant::now(), self.position));
+                            if let Some(audio) = &mut self.audio {
+                                audio.play();
+                            }
                         }
                     }
                     Ok(Err(error)) => {
@@ -519,13 +992,14 @@ impl Player {
         self.copy_frames();
         let now = self.current_time();
         let decoder_eof = self.decoder.as_ref().map_or(false, |decoder| decoder.eof);
+        let audio_eof = self.audio.as_ref().map_or(false, AudioSink::eof);
         if decoder_eof && self.awaiting_frame {
             self.failed = true;
             events.push(json!({ "event": "error" }));
             return false;
         }
         if self.playing {
-            let stream_ended = self.ended() || decoder_eof;
+            let stream_ended = self.ended() || decoder_eof || (!self.video && audio_eof);
             if stream_ended {
                 if self.looping {
                     self.position = 0.0;
@@ -535,6 +1009,9 @@ impl Player {
                     self.playing = false;
                     self.started = None;
                     self.position = now;
+                    if let Some(audio) = &mut self.audio {
+                        audio.pause();
+                    }
                     events.push(json!({ "event": "ended", "currentTime": now }));
                     return false;
                 }
@@ -561,11 +1038,41 @@ pub fn clock(seconds: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
+
+    static TEST_FILE: AtomicUsize = AtomicUsize::new(0);
+    static AUDIO_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn audio_test_guard() -> std::sync::MutexGuard<'static, ()> {
+        AUDIO_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn test_path(extension: &str) -> std::path::PathBuf {
+        let index = TEST_FILE.fetch_add(1, Ordering::SeqCst);
+        std::env::temp_dir().join(format!(
+            "gpuijs-media-{}-{index}.{extension}",
+            std::process::id()
+        ))
+    }
 
     fn ffmpeg_available() -> bool {
         Command::new(ffmpeg()).arg("-version").output().is_ok()
             && Command::new(ffprobe()).arg("-version").output().is_ok()
+    }
+
+    fn remove_test_file(path: &std::path::Path) {
+        // Decoder processes are killed synchronously, but Windows can release a
+        // media file handle slightly after the child process reports exit.
+        for attempt in 0..50 {
+            match std::fs::remove_file(path) {
+                Ok(()) => return,
+                Err(error) if attempt == 49 => panic!("remove {}: {error}", path.display()),
+                Err(_) => thread::sleep(Duration::from_millis(20)),
+            }
+        }
     }
 
     fn test_video() -> Option<std::path::PathBuf> {
@@ -573,7 +1080,7 @@ mod tests {
             eprintln!("skipping FFmpeg media test: ffmpeg/ffprobe are unavailable");
             return None;
         }
-        let path = std::env::temp_dir().join(format!("gpuijs-media-{}.mp4", std::process::id()));
+        let path = test_path("mp4");
         let status = Command::new(ffmpeg())
             .arg("-nostdin")
             .arg("-v")
@@ -583,8 +1090,37 @@ mod tests {
             .arg("lavfi")
             .arg("-i")
             .arg("testsrc=size=64x48:rate=10:duration=1")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg("-shortest")
             .arg("-pix_fmt")
             .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
+    fn test_audio() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg audio test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("wav");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
             .arg(&path)
             .status()
             .unwrap();
@@ -594,6 +1130,7 @@ mod tests {
 
     #[test]
     fn ffmpeg_player_loads_metadata_and_a_frame() {
+        let _audio_guard = audio_test_guard();
         let Some(path) = test_video() else { return };
         let mut player = Player::open(path.to_str().unwrap(), true).unwrap();
         let mut events = Vec::new();
@@ -612,6 +1149,7 @@ mod tests {
         );
         assert_eq!(player.natural_size(), Some((64.0, 48.0)));
         assert!(player.duration() > 0.5, "duration {}", player.duration());
+        assert!(player.metadata.as_ref().is_some_and(|m| m.has_audio));
         let frame = player.frame.as_ref().expect("decoded first frame");
         assert_eq!((frame.width(), frame.height()), (64, 48));
         player.play();
@@ -621,7 +1159,74 @@ mod tests {
         player.seek(0.2);
         assert!((player.current_time() - 0.2).abs() < 0.05);
         drop(player);
-        std::fs::remove_file(path).unwrap();
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_audio_player_loads_metadata_without_video() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_audio() else { return };
+        let mut player = Player::open(path.to_str().unwrap(), false).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "loadedmetadata"),
+            "{events:?}"
+        );
+        assert!(!player.failed);
+        assert_eq!(player.natural_size(), None);
+        assert!(player.duration() > 0.5, "duration {}", player.duration());
+        player.play();
+        assert!(player.playing());
+        player.pause();
+        assert!(!player.playing());
+        player.seek(0.2);
+        assert!((player.current_time() - 0.2).abs() < 0.05);
+        drop(player);
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_audio_reaches_the_output_callback() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_audio() else { return };
+        let Ok(mut sink) = AudioSink::new(1.0, false) else {
+            eprintln!("skipping audio output test: no default output device");
+            remove_test_file(&path);
+            return;
+        };
+        sink.restart(path.to_str().unwrap(), 0.0, 1.0).unwrap();
+        sink.play();
+        let initial = sink.state.lock().unwrap().consumed_samples;
+        let mut consumed = initial;
+        for _ in 0..150 {
+            thread::sleep(Duration::from_millis(10));
+            consumed = sink.state.lock().unwrap().consumed_samples;
+            if consumed > initial {
+                break;
+            }
+        }
+        assert!(
+            consumed > initial,
+            "audio output callback did not consume decoded PCM"
+        );
+        drop(sink);
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn atempo_filter_covers_media_rates() {
+        assert_eq!(atempo_filter(1.0), "atempo=1.000000000");
+        assert_eq!(atempo_filter(0.25), "atempo=0.5,atempo=0.500000000");
+        assert_eq!(atempo_filter(2.0), "atempo=2.000000000");
     }
 
     #[test]

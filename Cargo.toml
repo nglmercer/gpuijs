@@ -20,6 +20,12 @@ static-self = "=0.1.2"
 unicode-segmentation = "1.13.3"
 usvg = { version = "0.45.0", default-features = false, features = ["system-fonts", "text"] }
 
+# Audio output for the non-macOS FFmpeg media backend. PulseAudio support makes
+# cpal usable under WSLg and on Linux desktops where Pulse/PipeWire owns audio;
+# cpal still uses the platform default host first.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cpal = { version = "0.18.2", features = ["pulseaudio"] }
+
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.61", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 windows-registry = "0.5"
