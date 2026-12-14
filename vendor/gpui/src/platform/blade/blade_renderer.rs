@@ -1397,7 +1397,7 @@ impl BladeRenderer {
     fn degrade_group_effect(
         mut effect: GroupEffect,
         degrade_software_effects: bool,
-        has_blended_descendant: bool,
+        needs_blend_isolation: bool,
     ) -> Option<GroupEffect> {
         if degrade_software_effects
             && let Some((filter, _)) = &mut effect.filter
@@ -1422,7 +1422,7 @@ impl BladeRenderer {
             && effect.clip.is_none()
             && effect.mask.is_none()
             && effect.blend == crate::BlendMode::Normal;
-        (!(degrade_software_effects && identity && !has_blended_descendant)).then_some(effect)
+        (!(degrade_software_effects && identity && !needs_blend_isolation)).then_some(effect)
     }
 
     /// Clears the region a group will paint and sample, so its texture can be reused
@@ -1906,6 +1906,11 @@ impl BladeRenderer {
     /// frame) and `capture_rgba` (into an offscreen texture).
     fn render_scene(&mut self, scene: &Scene, frame_view: gpu::TextureView) {
         let degrade_software_effects = self.degrade_software_effects;
+        let direct_blended_descendants = if degrade_software_effects {
+            scene.direct_blended_descendant_mask()
+        } else {
+            Vec::new()
+        };
         #[cfg(not(target_os = "macos"))]
         self.prepare_video_surfaces(scene);
 
@@ -1937,7 +1942,6 @@ impl BladeRenderer {
         // which is composited into the enclosing group's texture (or the surface) with the
         // group's effect when the group's batches end. Groups nested deeper draw unaffected.
         let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
-        let mut blended_descendants = std::collections::HashMap::new();
         let mut current_target = frame_view;
         profiling::scope!("render pass");
         // gpuijs patch: backdrops are drawn between batches, in draw order: each blurs what its
@@ -1966,14 +1970,12 @@ impl BladeRenderer {
             let mut next: Vec<(usize, GroupEffect)> = scene
                 .groups_at(order)
                 .filter_map(|(index, effect)| {
-                    let has_blended_descendant = degrade_software_effects
-                        && *blended_descendants
-                            .entry(index)
-                            .or_insert_with(|| scene.group_has_blended_descendant(index));
+                    let needs_blend_isolation = degrade_software_effects
+                        && direct_blended_descendants[index];
                     Self::degrade_group_effect(
                         effect,
                         degrade_software_effects,
-                        has_blended_descendant,
+                        needs_blend_isolation,
                     )
                     .map(|effect| (index, effect))
                 })
