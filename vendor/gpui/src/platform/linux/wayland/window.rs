@@ -1179,6 +1179,11 @@ impl PlatformWindow for WaylandWindow {
         } else {
             state.toplevel.unset_maximized();
         }
+        if state.hidden {
+            // The old role is replaced before remapping, so carry requests a
+            // compositor only confirms asynchronously onto the new role.
+            state.maximized = maximized;
+        }
     }
 
     fn toggle_fullscreen(&self) {
@@ -1188,6 +1193,11 @@ impl PlatformWindow for WaylandWindow {
             state.toplevel.set_fullscreen(None);
         } else {
             state.toplevel.unset_fullscreen();
+        }
+        if state.hidden {
+            // The old role is replaced before remapping, so carry requests a
+            // compositor only confirms asynchronously onto the new role.
+            state.fullscreen = fullscreen;
         }
     }
 
