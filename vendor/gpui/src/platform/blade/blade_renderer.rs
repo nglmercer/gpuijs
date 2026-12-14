@@ -6,7 +6,7 @@ use crate::profile::FrameCompletion;
 use crate::{
     Background, Bounds, ContentMask, Corners, DevicePixels, DrawOrder, GpuSpecs, GroupEffect,
     Hsla, MonochromeSprite, Path, Point, PolychromeSprite, PrimitiveBatch, Quad, ScaledPixels,
-    Scene, Shadow, Size, Underline,
+    Scene, Shadow, Size, TransformationMatrix, Underline,
 };
 #[cfg(not(target_os = "macos"))]
 use crate::{VideoFrame, VideoFrameKey};
@@ -727,6 +727,9 @@ pub struct BladeRenderer {
     /// reused by size; `current_frame` skips the upload when the same frame paints again.
     #[cfg(not(target_os = "macos"))]
     video_surfaces: Vec<VideoSurfaceTexture>,
+    /// gpuijs patch: software rasterizers pay for every blurred pixel synchronously. When one
+    /// is in use, blur passes are omitted and shadows keep only their unblurred silhouettes.
+    degrade_software_effects: bool,
 }
 
 /// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
@@ -945,6 +948,8 @@ impl BladeRenderer {
             blend_texture,
             #[cfg(not(target_os = "macos"))]
             video_surfaces: Vec::new(),
+            degrade_software_effects: context.gpu.device_information().is_software_emulated
+                && std::env::var("GPUIJS_SOFTWARE_EFFECTS").map_or(true, |mode| mode != "full"),
         })
     }
 
@@ -1384,6 +1389,38 @@ impl BladeRenderer {
             true,
             globals,
         );
+    }
+
+    /// Reduce the effects whose cost is dominated by large blur areas on a software rasterizer.
+    /// Color filters, transforms, opacity, clipping and blending stay exact; Gaussian blur is
+    /// omitted, while box/drop shadows keep their unblurred silhouettes as a lower-cost cue.
+    fn degrade_group_effect(
+        mut effect: GroupEffect,
+        degrade_software_effects: bool,
+    ) -> Option<GroupEffect> {
+        if degrade_software_effects
+            && let Some((filter, _)) = &mut effect.filter
+        {
+            filter.blur = crate::Pixels::ZERO;
+            if let Some(shadow) = &mut filter.drop_shadow {
+                shadow.blur = crate::Pixels::ZERO;
+            }
+            if filter.blur == crate::Pixels::ZERO
+                && filter.drop_shadow.is_none()
+                && filter.matrix == crate::Filter::IDENTITY.matrix
+            {
+                effect.filter = None;
+            }
+        }
+        // A group that only blurred its contents has no composite effect left after software
+        // degradation. Draw its primitives directly instead of paying for an offscreen copy.
+        let identity = effect.opacity == 1.0
+            && effect.transform == TransformationMatrix::unit()
+            && effect.filter.is_none()
+            && effect.clip.is_none()
+            && effect.mask.is_none()
+            && effect.blend == crate::BlendMode::Normal;
+        (!(degrade_software_effects && identity)).then_some(effect)
     }
 
     /// Clears the region a group will paint and sample, so its texture can be reused
@@ -1866,6 +1903,7 @@ impl BladeRenderer {
     /// gpuijs patch: the scene rendering shared by `draw` (into the surface
     /// frame) and `capture_rgba` (into an offscreen texture).
     fn render_scene(&mut self, scene: &Scene, frame_view: gpu::TextureView) {
+        let degrade_software_effects = self.degrade_software_effects;
         #[cfg(not(target_os = "macos"))]
         self.prepare_video_surfaces(scene);
 
@@ -1922,7 +1960,13 @@ impl BladeRenderer {
             };
             // gpuijs patch: bring the open group stack to what this step draws under, closing
             // (compositing) ended groups and opening (clearing) started ones.
-            let mut next: Vec<(usize, GroupEffect)> = scene.groups_at(order).collect();
+            let mut next: Vec<(usize, GroupEffect)> = scene
+                .groups_at(order)
+                .filter_map(|(index, effect)| {
+                    Self::degrade_group_effect(effect, degrade_software_effects)
+                        .map(|effect| (index, effect))
+                })
+                .collect();
             next.truncate(MAX_GROUP_DEPTH);
             if next.iter().map(|g| g.0).ne(groups.iter().map(|g| g.0)) {
                 drop(pass);
@@ -1971,7 +2015,9 @@ impl BladeRenderer {
                         self.surface_config.size.width as f32,
                         self.surface_config.size.height as f32,
                     );
-                    self.draw_backdrop(backdrop, current_target, width, height, globals);
+                    if !degrade_software_effects {
+                        self.draw_backdrop(backdrop, current_target, width, height, globals);
+                    }
                     pass = self.command_encoder.render(
                         "main",
                         gpu::RenderTargetSet {
@@ -2005,7 +2051,17 @@ impl BladeRenderer {
                     encoder.draw(0, 4, 0, quads.len() as u32);
                 }
                 PrimitiveBatch::Shadows(shadows) => {
-                    let shadows: Vec<_> = shadows.iter().cloned().map(BladeShadow::from).collect();
+                    let shadows: Vec<_> = shadows
+                        .iter()
+                        .cloned()
+                        .map(|shadow| {
+                            let mut shadow = BladeShadow::from(shadow);
+                            if degrade_software_effects {
+                                shadow.blur_radius = ScaledPixels(0.0);
+                            }
+                            shadow
+                        })
+                        .collect();
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&shadows, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.shadows);
