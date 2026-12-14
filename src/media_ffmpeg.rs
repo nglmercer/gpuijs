@@ -121,6 +121,12 @@ struct AudioState {
     /// that real media data reaches the platform output rather than mere silence.
     decoded_samples: u64,
     shutdown: bool,
+    /// Set when starting the platform stream reports an error.
+    output_failed: bool,
+    /// When logical playback first asked the platform stream to start.
+    play_requested_at: Option<Instant>,
+    /// Last time the platform output callback serviced the stream.
+    last_output_at: Option<Instant>,
     /// Incremented for every seek/restart so a dying decoder cannot write stale PCM.
     epoch: u64,
 }
@@ -220,6 +226,9 @@ impl AudioSink {
             consumed_samples: 0,
             decoded_samples: 0,
             shutdown: false,
+            output_failed: false,
+            play_requested_at: None,
+            last_output_at: None,
             epoch: 0,
         }));
         let stream = match supported.sample_format() {
@@ -277,6 +286,9 @@ impl AudioSink {
     fn play(&mut self) {
         if let Ok(mut state) = self.state.lock() {
             state.playing = true;
+            if state.play_requested_at.is_none() {
+                state.play_requested_at = Some(Instant::now());
+            }
         }
         // Backend cork/uncork operations wait for the audio server. Start the
         // stream once on a detached thread; afterwards the callback itself
@@ -286,12 +298,17 @@ impl AudioSink {
         if !self.stream_started {
             self.stream_started = true;
             if let Some(stream) = self.stream.as_ref().map(Arc::clone) {
+                let stream_state = self.state.clone();
                 thread::spawn(move || {
                     let result = stream
                         .lock()
                         .map_err(|_| anyhow::anyhow!("audio stream state is poisoned"))
                         .and_then(|stream| stream.play().map_err(anyhow::Error::from));
                     if let Err(error) = result {
+                        if let Ok(mut state) = stream_state.lock() {
+                            state.output_failed = true;
+                            state.playing = false;
+                        }
                         eprintln!("[gpuijs] failed to start audio output: {error:#}");
                     }
                 });
@@ -332,6 +349,13 @@ impl AudioSink {
         })
     }
 
+    fn output_unresponsive(&self) -> bool {
+        self.state
+            .lock()
+            .map(|state| audio_output_unresponsive(&state, Instant::now()))
+            .unwrap_or(true)
+    }
+
     fn has_decoder(&self) -> bool {
         self.decoder.is_some()
     }
@@ -356,6 +380,7 @@ where
                     }
                     return;
                 };
+                state.last_output_at = Some(Instant::now());
                 for frame in data.chunks_mut(channels) {
                     let silent_frame = state.playing && state.silence_frames > 0;
                     if silent_frame {
@@ -392,6 +417,19 @@ where
         )
         .context("build audio output stream")?;
     Ok(stream)
+}
+
+fn audio_output_unresponsive(state: &AudioState, now: Instant) -> bool {
+    const OUTPUT_STALL: Duration = Duration::from_secs(2);
+    if state.output_failed {
+        return true;
+    }
+    if let Some(last_output) = state.last_output_at {
+        return now.saturating_duration_since(last_output) > OUTPUT_STALL;
+    }
+    state
+        .play_requested_at
+        .is_some_and(|requested| now.saturating_duration_since(requested) > OUTPUT_STALL)
 }
 
 fn audio_silence_frames(start: f64, rate: f64, audio_start: f64, sample_rate: u32) -> usize {
@@ -1029,6 +1067,7 @@ impl Player {
                     // PCM is decoded ahead of the output device. Do not end while the part
                     // already inside the duration is still waiting in that queue.
                     return audio_eof
+                        || audio.output_unresponsive()
                         || audio
                             .media_time()
                             .is_some_and(|time| time >= duration - 0.05);
@@ -1037,7 +1076,12 @@ impl Player {
             return true;
         }
         let video_done = !(self.video && metadata.has_video) || decoder_eof;
-        let audio_done = !(metadata.has_audio && !self.audio_unavailable) || audio_eof;
+        let audio_done = !(metadata.has_audio && !self.audio_unavailable)
+            || audio_eof
+            || self
+                .audio
+                .as_ref()
+                .is_some_and(AudioSink::output_unresponsive);
         video_done && audio_done
     }
 
@@ -1594,6 +1638,49 @@ mod tests {
             metadata.audio_start
         );
         remove_test_file(&path);
+    }
+
+    fn audio_state_for_test() -> AudioState {
+        AudioState {
+            samples: VecDeque::new(),
+            volume: 1.0,
+            muted: false,
+            playing: false,
+            eof: false,
+            silence_frames: 0,
+            media_start: 0.0,
+            rate: 1.0,
+            consumed_samples: 0,
+            decoded_samples: 0,
+            shutdown: false,
+            output_failed: false,
+            play_requested_at: None,
+            last_output_at: None,
+            epoch: 0,
+        }
+    }
+
+    #[test]
+    fn unresponsive_audio_output_is_not_waited_on_forever() {
+        let now = Instant::now();
+        let mut state = audio_state_for_test();
+        assert!(!audio_output_unresponsive(&state, now));
+
+        state.play_requested_at = Some(now - Duration::from_millis(500));
+        assert!(!audio_output_unresponsive(&state, now));
+
+        state.play_requested_at = Some(now - Duration::from_secs(3));
+        assert!(audio_output_unresponsive(&state, now));
+
+        state.last_output_at = Some(now);
+        assert!(!audio_output_unresponsive(&state, now));
+
+        state.last_output_at = Some(now - Duration::from_secs(3));
+        assert!(audio_output_unresponsive(&state, now));
+
+        state.last_output_at = Some(now);
+        state.output_failed = true;
+        assert!(audio_output_unresponsive(&state, now));
     }
 
     #[test]
