@@ -8,7 +8,7 @@ To run the same fixture interactively, use `target/debug/gpuijs tests/fixtures/c
 
 The automated fixture can inject native input through the bench socket. Send an `input` command with `"acknowledge": true` to get a reply after dispatch, then assert the resulting UI state inside the probe. Use `Bench.connect(path, window.id)` to target a specific window. The first window listens at `path`, and each later window appends `.<id>`.
 
-The bench `renderstate` command returns the window's layout frame, whether presentation is held, and how many JavaScript turns explicitly released a hold. Reading it leaves the current frame intact, so it can verify presentation after a geometry query.
+The bench `renderstate` command returns the window's layout frame, whether presentation is held, and how many JavaScript turns explicitly released a hold. It also reports whether native input is queued (`inputPending`) or the host is still waiting for JavaScript to finish processing input (`inputUnsettled`). Reading it leaves the current frame intact.
 
 For an input timing, omit `acknowledge`. The reply reports `drawStartMs`, `presentStartMs`, and `ms` from input injection to GPU completion on platforms that support it. All three times refer to the same frame in the targeted window. A missing measurement returns `ms: null` with a `reason`.
 

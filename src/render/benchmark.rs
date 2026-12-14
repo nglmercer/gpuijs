@@ -265,6 +265,8 @@ impl Root {
                         "commits": bench.commits,
                         "commitToPresentMs": present_ms,
                         "presentationHeld": window.presentation_held(),
+                        "inputPending": window.has_deferred_input(),
+                        "inputUnsettled": root.bridge.unsettled(),
                         "layoutSettlements": bench.layout_settlements,
                         "window": window_metrics(window),
                     }));
