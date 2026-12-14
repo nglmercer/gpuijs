@@ -473,6 +473,12 @@ struct ProbeStream {
     height: Option<u32>,
     avg_frame_rate: Option<String>,
     duration: Option<String>,
+    disposition: Option<ProbeDisposition>,
+}
+
+#[derive(Deserialize)]
+struct ProbeDisposition {
+    attached_pic: Option<i32>,
 }
 
 #[derive(Deserialize)]
@@ -514,7 +520,7 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
-        .arg("stream=codec_type,width,height,avg_frame_rate,duration:format=duration")
+        .arg("stream=codec_type,width,height,avg_frame_rate,duration:stream_disposition=attached_pic:format=duration")
         .arg("-of")
         .arg("json")
         .arg(src)
@@ -528,10 +534,15 @@ fn probe(src: &str) -> Result<Metadata> {
     }
     let probe: ProbeOutput =
         serde_json::from_slice(&output.stdout).context("parse ffprobe output")?;
-    let video = probe
-        .streams
-        .iter()
-        .find(|stream| stream.codec_type.as_deref() == Some("video"));
+    let video = probe.streams.iter().find(|stream| {
+        stream.codec_type.as_deref() == Some("video")
+            && stream
+                .disposition
+                .as_ref()
+                .and_then(|disposition| disposition.attached_pic)
+                .unwrap_or(0)
+                == 0
+    });
     let audio = probe
         .streams
         .iter()
@@ -702,7 +713,7 @@ impl Player {
         let Some(metadata) = self.metadata.clone() else {
             return;
         };
-        if metadata.has_video {
+        if self.video && metadata.has_video {
             match Decoder::spawn(&self.src, start, &metadata) {
                 Ok(decoder) => {
                     self.decoder = Some(decoder);
@@ -1128,6 +1139,56 @@ mod tests {
         Some(path)
     }
 
+    fn test_cover_audio() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg cover-art test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let image = test_path("jpg");
+        let image_status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("color=red:size=16x16")
+            .arg("-frames:v")
+            .arg("1")
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(image_status.success());
+        let path = test_path("mp3");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg("-i")
+            .arg(&image)
+            .arg("-map")
+            .arg("0:a")
+            .arg("-map")
+            .arg("1:v")
+            .arg("-c:a")
+            .arg("libmp3lame")
+            .arg("-c:v")
+            .arg("copy")
+            .arg("-disposition:v:0")
+            .arg("attached_pic")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some((path, image))
+    }
+
     #[test]
     fn ffmpeg_player_loads_metadata_and_a_frame() {
         let _audio_guard = audio_test_guard();
@@ -1192,6 +1253,43 @@ mod tests {
         assert!((player.current_time() - 0.2).abs() < 0.05);
         drop(player);
         remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_audio_ignores_embedded_cover_art() {
+        let _audio_guard = audio_test_guard();
+        let Some((path, image)) = test_cover_audio() else {
+            return;
+        };
+        let mut player = Player::open(path.to_str().unwrap(), false).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            events
+                .iter()
+                .any(|event| event["event"] == "loadedmetadata"),
+            "{events:?}"
+        );
+        assert!(!player.failed, "{events:?}");
+        let metadata = player.metadata.as_ref().expect("cover-audio metadata");
+        assert!(metadata.has_audio);
+        assert!(
+            !metadata.has_video,
+            "embedded cover art is not a video track"
+        );
+        assert!(
+            player.decoder.is_none(),
+            "an audio element must not decode cover art"
+        );
+        drop(player);
+        remove_test_file(&path);
+        remove_test_file(&image);
     }
 
     #[test]
