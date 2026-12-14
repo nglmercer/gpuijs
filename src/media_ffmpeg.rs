@@ -356,6 +356,10 @@ impl AudioSink {
             .unwrap_or(true)
     }
 
+    fn decoder_eof(&self) -> bool {
+        self.state.lock().map(|state| state.eof).unwrap_or(false)
+    }
+
     fn has_decoder(&self) -> bool {
         self.decoder.is_some()
     }
@@ -417,6 +421,14 @@ where
         )
         .context("build audio output stream")?;
     Ok(stream)
+}
+
+fn unknown_duration_audio_done(
+    drained_audio_eof: bool,
+    decoder_eof: bool,
+    output_unresponsive: bool,
+) -> bool {
+    drained_audio_eof || (decoder_eof && output_unresponsive)
 }
 
 fn audio_output_unresponsive(state: &AudioState, now: Instant) -> bool {
@@ -1077,11 +1089,13 @@ impl Player {
         }
         let video_done = !(self.video && metadata.has_video) || decoder_eof;
         let audio_done = !(metadata.has_audio && !self.audio_unavailable)
-            || audio_eof
-            || self
-                .audio
-                .as_ref()
-                .is_some_and(AudioSink::output_unresponsive);
+            || self.audio.as_ref().is_some_and(|audio| {
+                unknown_duration_audio_done(
+                    audio_eof,
+                    audio.decoder_eof(),
+                    audio.output_unresponsive(),
+                )
+            });
         video_done && audio_done
     }
 
@@ -1658,6 +1672,16 @@ mod tests {
             last_output_at: None,
             epoch: 0,
         }
+    }
+
+    #[test]
+    fn unknown_duration_audio_waits_for_source_eof_before_output_timeout() {
+        assert!(!unknown_duration_audio_done(false, false, false));
+        assert!(!unknown_duration_audio_done(false, false, true));
+        assert!(!unknown_duration_audio_done(false, true, false));
+        assert!(unknown_duration_audio_done(false, true, true));
+        assert!(unknown_duration_audio_done(true, false, false));
+        assert!(unknown_duration_audio_done(true, false, true));
     }
 
     #[test]
