@@ -402,12 +402,31 @@ impl Root {
             let mut queued = None;
             let mut sync_request = 0_u64;
             loop {
-                let msg = match queued.take() {
+                let msg = match queued.take().or_else(|| rx.try_recv().ok()) {
                     Some(msg) => msg,
-                    None => match rx.next().await {
-                        Some(msg) => msg,
-                        None => break,
-                    },
+                    None => {
+                        // A settlement can be followed by a commit and then a frame or layout
+                        // acknowledgement. Those paths can leave deferred input behind without
+                        // another settlement to wake it. Drain only when preceding messages
+                        // are applied and JS has released any synchronous layout hold.
+                        if !shell.unsettled() {
+                            let _ = cx.update_window(window, |_, window, cx| {
+                                if window.presentation_held() || !window.has_deferred_input() {
+                                    return;
+                                }
+                                let dirty = this.upgrade().is_some_and(|root| root.read(cx).dirty);
+                                if dirty || window.needs_draw() {
+                                    window.draw_settled(cx).clear();
+                                }
+                                window.draw_and_present_now(cx);
+                                Self::flush_deferred_input(&this, window, cx);
+                            });
+                        }
+                        match rx.next().await {
+                            Some(msg) => msg,
+                            None => break,
+                        }
+                    }
                 };
                 let settled = matches!(msg, Msg::Settled);
                 // JS's animation callbacks run as the display's next frame begins, as a browser

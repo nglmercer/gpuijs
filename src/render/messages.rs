@@ -325,4 +325,38 @@ mod tests {
         cx.simulate_click(point(px(51.), px(20.)), gpui::Modifiers::default());
         cx.update(|window, cx| assert!(!root.read(cx).inputs[&4].focus.is_focused(window)));
     }
+    #[gpui::test]
+    fn deferred_drag_input_resumes_after_frame_and_layout_messages(cx: &mut gpui::TestAppContext) {
+        for tail in [Msg::Frame, Msg::LayoutSettled] {
+            let (socket, _client) = IpcStream::pair().unwrap();
+            let bridge = Bridge::new(socket);
+            let (tx, rx) = futures::channel::mpsc::unbounded();
+            let now = Instant::now();
+            let start = WindowStart { received: now, requested: now };
+            let (_root, window_cx) = cx.add_window_view(|window, cx| {
+                Root::new(bridge.clone(), IpcStream::null().unwrap(), rx, window, start, cx)
+            });
+            window_cx.update(|window, cx| {
+                bridge.event(BODY, "mousedown", json!({}));
+                window.simulate_platform_input(
+                    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                        position: point(px(30.), px(30.)),
+                        pressed_button: Some(gpui::MouseButton::Left),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+                assert!(window.has_deferred_input());
+            });
+            tx.unbounded_send(Msg::Settled).unwrap();
+            tx.unbounded_send(Msg::Commit { ops: vec![Op::Set(BODY, Props::default())] }).unwrap();
+            tx.unbounded_send(tail).unwrap();
+            window_cx.run_until_parked();
+            window_cx.update(|window, _| {
+                assert!(!window.has_deferred_input());
+                assert_eq!(window.mouse_position(), point(px(30.), px(30.)));
+            });
+        }
+    }
+
 }
