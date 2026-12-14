@@ -118,9 +118,11 @@ impl Root {
                         // A paused element emits no periodic timeupdate, so report the
                         // landing position itself: browsers fire timeupdate as currentTime
                         // changes, and a pause report races ahead of a same-task seek here.
+                        // The seek target stands in for the player's own position, which
+                        // lags the seek while a backend applies it asynchronously.
                         self.bridge.event(id, "media", json!({
                             "event": "timeupdate",
-                            "currentTime": player.current_time(),
+                            "currentTime": value,
                         }));
                     }
                     "volume" => player.set_volume(value),
