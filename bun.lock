@@ -229,7 +229,7 @@
     },
     "js": {
       "name": "@gpuijs/core",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "bin": {
         "gpuijs": "bin/gpuijs.js",
       },
@@ -251,11 +251,11 @@
         "vue": "3.5.45",
       },
       "optionalDependencies": {
-        "@gpuijs/darwin-arm64": "0.1.0",
-        "@gpuijs/darwin-x64": "0.1.0",
-        "@gpuijs/linux-x64": "0.1.0",
-        "@gpuijs/win32-arm64": "0.1.0",
-        "@gpuijs/win32-x64": "0.1.0",
+        "@gpuijs/darwin-arm64": "0.2.0",
+        "@gpuijs/darwin-x64": "0.2.0",
+        "@gpuijs/linux-x64": "0.2.0",
+        "@gpuijs/win32-arm64": "0.2.0",
+        "@gpuijs/win32-x64": "0.2.0",
       },
       "peerDependencies": {
         "react": "^19.3.0",
@@ -269,23 +269,23 @@
     },
     "npm/darwin-arm64": {
       "name": "@gpuijs/darwin-arm64",
-      "version": "0.1.0",
+      "version": "0.2.0",
     },
     "npm/darwin-x64": {
       "name": "@gpuijs/darwin-x64",
-      "version": "0.1.0",
+      "version": "0.2.0",
     },
     "npm/linux-x64": {
       "name": "@gpuijs/linux-x64",
-      "version": "0.1.0",
+      "version": "0.2.0",
     },
     "npm/win32-arm64": {
       "name": "@gpuijs/win32-arm64",
-      "version": "0.1.0",
+      "version": "0.2.0",
     },
     "npm/win32-x64": {
       "name": "@gpuijs/win32-x64",
-      "version": "0.1.0",
+      "version": "0.2.0",
     },
     "scripts/windows-smoke": {
       "name": "gpuijs-windows-smoke",
