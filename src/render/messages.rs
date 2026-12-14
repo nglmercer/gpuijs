@@ -284,8 +284,12 @@ impl Root {
                         continue;
                     }
                     if let Some(Some(player)) = self.media.get_mut(&id) {
-                        if player.playing() {
-                            player.pause_and_release();
+                        let was_playing = player.playing();
+                        // Playing or not, a detached element must not keep FFmpeg workers
+                        // or an output stream alive: a paused one holds them from an earlier
+                        // seek or partially played source just the same.
+                        player.pause_and_release();
+                        if was_playing {
                             // No further timeupdate reaches a detached element, so the pause
                             // report carries the final position itself.
                             self.bridge.event(id, "media", json!({
