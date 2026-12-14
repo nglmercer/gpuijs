@@ -681,12 +681,15 @@ fn probe(src: &str) -> Result<Metadata> {
         .as_ref()
         .and_then(|format| format.format_name.as_deref())
         .unwrap_or("");
-    // MPEG-TS timestamps are clock offsets rather than authored presentation
-    // lead-in, so normalize them to the earliest stream timestamp. Do not apply
-    // that normalization to MP4/Mov: there a positive start can come from an
-    // empty edit, which is authored silence even when the container start time
-    // is the same as the first media timestamp.
-    let container_start = if format_name.split(',').any(|name| name.contains("mpegts")) {
+    // MPEG transport and program stream timestamps are clock offsets rather
+    // than authored presentation lead-in, so normalize them to the earliest
+    // stream timestamp. Do not apply that normalization to MP4/Mov: there a
+    // positive start can come from an empty edit, which is authored lead-in even
+    // when the container start time is the same as the first media timestamp.
+    let mpeg_system_stream = format_name
+        .split(',')
+        .any(|name| matches!(name, "mpeg" | "mpegts"));
+    let container_start = if mpeg_system_stream {
         seconds(
             probe
                 .format
@@ -1500,6 +1503,38 @@ mod tests {
         Some(path)
     }
 
+    fn test_positive_timestamp_program_stream() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg MPEG program-stream test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mpg");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=25:duration=1")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("mp2")
+            .arg("-f")
+            .arg("mpeg")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
     fn test_delayed_audio_only_mp4() -> Option<std::path::PathBuf> {
         if !ffmpeg_available() {
             eprintln!("skipping FFmpeg MP4 empty-edit test: ffmpeg/ffprobe are unavailable");
@@ -1702,6 +1737,21 @@ mod tests {
         assert!(
             metadata.audio_start < 0.1,
             "container offset became audio lead-in: {}",
+            metadata.audio_start
+        );
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_probe_does_not_treat_program_stream_clock_as_lead_in() {
+        let Some(path) = test_positive_timestamp_program_stream() else {
+            return;
+        };
+        let metadata = probe(path.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio);
+        assert!(
+            metadata.audio_start < 0.1,
+            "program-stream clock became audio lead-in: {}",
             metadata.audio_start
         );
         remove_test_file(&path);
