@@ -184,6 +184,18 @@ function AudioCard() {
     a.play()
     setTimeout(() => a.remove(), 1200)
   }
+  // The remove-and-seek race: the pause report must not clobber the newer currentTime.
+  const removeAndSeek = () => {
+    const a = document.createElement("audio")
+    a.src = "/tone.m4a"
+    document.body.appendChild(a)
+    a.play()
+    setTimeout(() => {
+      a.remove()
+      a.currentTime = 3
+      setTimeout(() => add("remove-seek time " + a.currentTime.toFixed(1)), 700)
+    }, 1200)
+  }
   return (
     <section className="card">
       <h2>Audio</h2>
@@ -202,6 +214,7 @@ function AudioCard() {
         <button className="tone-pause" onClick={() => tone.current!.pause()}>tone.pause()</button>
         <button className="tone-seek" onClick={() => (tone.current!.currentTime = 0.2)}>tone.currentTime = 0.2</button>
         <button className="remove-while-playing" onClick={removeWhilePlaying}>remove while playing</button>
+        <button className="remove-and-seek" onClick={removeAndSeek}>remove and seek</button>
         <div className={`audio-state ${playing ? "on" : "off"}`}>{time.toFixed(2)}s</div>
       </div>
       <div className="log">

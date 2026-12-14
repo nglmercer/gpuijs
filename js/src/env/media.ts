@@ -310,7 +310,9 @@ const MEDIA_EVENTS = {
   play: ["play", "playing"],
   pause: ["pause"],
   timeupdate: ["timeupdate"],
-  seeked: ["seeked", "timeupdate"],
+  // A seek's timeupdate comes from the host once it applies the seek; firing one here
+  // too would call listeners twice, and a seek on a source-less element fires nothing.
+  seeked: ["seeked"],
   ended: ["timeupdate", "pause", "ended"],
   error: ["error"],
   volumechange: ["volumechange"],
