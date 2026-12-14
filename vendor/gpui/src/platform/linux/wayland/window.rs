@@ -102,7 +102,6 @@ pub struct WaylandWindowState {
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
-    gpu_context: BladeContext,
     renderer: BladeRenderer,
     bounds: Bounds<Pixels>,
     scale: f32,
@@ -180,7 +179,6 @@ impl WaylandWindowState {
             toplevel,
             viewport,
             globals,
-            gpu_context: gpu_context.clone(),
             outputs: HashMap::default(),
             display: None,
             renderer,
@@ -291,25 +289,22 @@ impl WaylandWindowState {
             },
             transparent: true,
         };
-        let renderer = match BladeRenderer::new(&self.gpu_context, &raw_window, config) {
-            Ok(renderer) => renderer,
-            Err(error) => {
-                if let Some(decoration) = decoration {
-                    decoration.destroy();
-                }
-                toplevel.destroy();
-                xdg_surface.destroy();
-                if let Some(viewport) = viewport {
-                    viewport.destroy();
-                }
-                if let Some(fractional_scale) = fractional_scale {
-                    fractional_scale.destroy();
-                }
-                surface.destroy();
-                log::error!("could not recreate a hidden Wayland window surface: {error:#}");
-                return;
+        if let Err(error) = self.renderer.replace_surface(&raw_window, config) {
+            if let Some(decoration) = decoration {
+                decoration.destroy();
             }
-        };
+            toplevel.destroy();
+            xdg_surface.destroy();
+            if let Some(viewport) = viewport {
+                viewport.destroy();
+            }
+            if let Some(fractional_scale) = fractional_scale {
+                fractional_scale.destroy();
+            }
+            surface.destroy();
+            log::error!("could not recreate a hidden Wayland window surface: {error:#}");
+            return;
+        }
 
         if self.maximized {
             toplevel.set_maximized();
@@ -318,8 +313,6 @@ impl WaylandWindowState {
             toplevel.set_fullscreen(None);
         }
 
-        let mut old_renderer = std::mem::replace(&mut self.renderer, renderer);
-        old_renderer.destroy();
         if let Some(decoration) = self.decoration.take() {
             decoration.destroy();
         }
