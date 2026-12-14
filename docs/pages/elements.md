@@ -89,9 +89,11 @@ This is a **display-only** surface, not a browser browsing context: no `contentW
 
 ## Video and audio
 
-`<video>` and `<audio>` play through AVFoundation. Set `src` on the element or on its first `<source>`. Local files, `public/` URLs and `http(s)` URLs all work; remote ones stream. AVFoundation plays MP4/MOV (H.264, HEVC), MP3, AAC, WAV and AIFF, but not WebM or Ogg. `canPlayType` answers accordingly.
+Set `src` on the element or on its first `<source>`. Local files, `public/` URLs and `http(s)` URLs are accepted; remote ones stream. On macOS, playback uses AVFoundation, which plays MP4/MOV (H.264, HEVC), MP3, AAC, WAV and AIFF, but not WebM or Ogg.
 
-`play()`, `pause()`, `currentTime`, `duration`, `paused`, `ended`, `volume`, `muted`, `loop`, `autoplay` and `playbackRate` work, and so do the media events (`onPlay`, `onPause`, `onTimeUpdate`, `onLoadedMetadata`, `onEnded`...). `new Audio(url)` plays without being in the page.
+On Windows and Linux, video decoding uses the `ffmpeg` and `ffprobe` executables from `PATH` (or `GPUIJS_FFMPEG`/`GPUIJS_FFPROBE`). FFmpeg demuxes/decodes the formats enabled in that installation and gpuijs converts the video to full-range BT.601 NV12 frames. This backend currently plays the picture and implements playback state, pause/seek/rate/loop and metadata events, but it does **not** output audio yet: sound in videos is silent and `<audio>` elements report an error.
+
+`play()`, `pause()`, `currentTime`, `duration`, `paused`, `ended`, `loop`, `autoplay` and `playbackRate` work, and so do the media events (`onPlay`, `onPause`, `onTimeUpdate`, `onLoadedMetadata`, `onEnded`...). `volume` and `muted` update element state, but have no audible effect on Windows and Linux until audio output exists. On macOS, `new Audio(url)` plays without being in the page; that remains unavailable on Windows and Linux until the audio backend lands. `canPlayType` is a static browser-compatibility answer and does not probe the local FFmpeg build.
 
 A video is letterboxed in its box (`object-fit: contain`) and is 300×150 until its own size is known. `controls` shows a minimal bar with play/pause, the time and progress. It has no seeking, volume or fullscreen. An `<audio>` without `controls` isn't displayed.
 

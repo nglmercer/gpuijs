@@ -91,7 +91,6 @@ impl Root {
         };
         let mut el = self.boxed(id, c);
         natural_size(el.style(), size);
-        #[cfg(target_os = "macos")]
         if let Some(frame) = player.and_then(|p| p.frame.clone()) {
             // CSS's initial `fill` would stretch it; a video keeps its shape unless styled to.
             let fit = match c.image.fit {

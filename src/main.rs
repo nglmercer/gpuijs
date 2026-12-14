@@ -12,7 +12,7 @@ mod ipc;
 #[cfg(target_os = "macos")]
 mod media;
 #[cfg(not(target_os = "macos"))]
-#[path = "media_stub.rs"]
+#[path = "media_ffmpeg.rs"]
 mod media;
 mod native;
 mod notify;
