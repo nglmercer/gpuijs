@@ -146,6 +146,16 @@ impl Player {
         self.playing = false;
     }
 
+    /// Pauses for an element removed from the document. AVFoundation owns its decoder
+    /// resources and reclaims them for a paused player itself, so pausing is the whole of it.
+    pub fn pause_and_release(&mut self) {
+        self.pause();
+    }
+
+    /// The element is back in the document. AVFoundation never stopped managing its player,
+    /// so there is nothing to restore.
+    pub fn reattach(&mut self) {}
+
     pub fn seek(&mut self, seconds: f64) {
         unsafe {
             let at = CMTimeMakeWithSeconds(seconds.max(0.0), 600);

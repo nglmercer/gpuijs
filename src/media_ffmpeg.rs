@@ -55,6 +55,10 @@ pub struct Player {
     playing: bool,
     /// A play request made while metadata is still loading.
     play_pending: bool,
+    /// Set when the element left the document mid-playback: decoder restart paths
+    /// (probe completion, seek, rate change) must not spawn workers for a detached
+    /// element. Cleared by `play`, which restarts decoding where playback paused.
+    decoders_released: bool,
     rate: f64,
     volume: f64,
     muted: bool,
@@ -864,6 +868,7 @@ impl Player {
             position: 0.0,
             playing: false,
             play_pending: false,
+            decoders_released: false,
             rate: 1.0,
             volume: 1.0,
             muted: false,
@@ -886,6 +891,9 @@ impl Player {
 
     fn restart_decoder(&mut self, start: f64) {
         self.decoder = None;
+        if self.decoders_released {
+            return;
+        }
         let Some(metadata) = self.metadata.clone() else {
             return;
         };
@@ -1006,6 +1014,7 @@ impl Player {
         if self.failed || self.playing {
             return;
         }
+        self.decoders_released = false;
         if self.metadata.is_none() {
             self.play_pending = true;
             return;
@@ -1044,6 +1053,29 @@ impl Player {
         if let Some(audio) = &mut self.audio {
             audio.pause();
         }
+    }
+
+    /// Pauses and releases the decoder processes and output stream, for an element removed
+    /// from the document: playback position survives re-insertion, but a detached element
+    /// must not keep FFmpeg workers or even a silent audio callback running. Playing it
+    /// again restarts decoding where it paused through the usual lazy construction path.
+    pub fn pause_and_release(&mut self) {
+        self.pause();
+        self.decoder = None;
+        // A sink still being constructed would attach afterwards and spawn a decoder for a
+        // paused element. Dropping the receiver discards it when construction finishes.
+        self.audio_pending = None;
+        // Dropping the sink tears the stream down on a detached thread (see its Drop), so a
+        // stalled audio server cannot block here either.
+        self.audio = None;
+        self.decoders_released = true;
+    }
+
+    /// The element is back in the document: decoders may run again, so a paused seek decodes
+    /// its frame and play() restarts playback. Nothing spawns here — a paused element keeps
+    /// its frame and position until then.
+    pub fn reattach(&mut self) {
+        self.decoders_released = false;
     }
 
     pub fn seek(&mut self, seconds: f64) {
@@ -1835,6 +1867,72 @@ mod tests {
             events.iter().any(|event| event["event"] == "ended"),
             "audio-only playback never ended: {events:?}"
         );
+        drop(player);
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn pause_and_release_drops_decoders_and_keeps_position() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_audio_duration(2.0) else { return };
+        let mut player = Player::open(path.to_str().unwrap(), false).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        for _ in 0..200 {
+            player.poll(&mut events);
+            if player.audio.is_some() || player.audio_unavailable {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        player.play();
+        assert!(player.playing());
+        // Let playback advance and decoding spin up.
+        for _ in 0..40 {
+            player.poll(&mut events);
+            thread::sleep(Duration::from_millis(10));
+        }
+        player.pause_and_release();
+        assert!(!player.playing(), "detach-paused player must not be playing");
+        assert!(player.decoder.is_none(), "video decoder released");
+        assert!(player.audio_pending.is_none(), "pending sink construction discarded");
+        assert!(player.audio.is_none(), "audio output stream released");
+        // Metadata-triggered or seek-triggered restarts must not spawn decoders either.
+        player.seek(0.5);
+        for _ in 0..20 {
+            player.poll(&mut events);
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(player.decoder.is_none(), "a seek while detached spawns no decoder");
+        assert!(player.audio.is_none(), "a seek while detached spawns no audio sink");
+        // Re-attachment allows decoders again: a paused seek then decodes its frame.
+        player.reattach();
+        player.seek(0.5);
+        // Replaying restarts decoding at the paused position rather than from zero.
+        let position = player.position;
+        player.play();
+        assert!(player.playing());
+        for _ in 0..300 {
+            player.poll(&mut events);
+            if player.audio.as_ref().is_some_and(|audio| audio.has_decoder()) || player.audio_unavailable {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !player.audio_unavailable {
+            assert!(
+                player.audio.as_ref().is_some_and(|audio| audio.has_decoder()),
+                "replaying restarts the audio decoder"
+            );
+        }
+        assert!(player.position >= position, "position is not rewinded by re-play");
         drop(player);
         remove_test_file(&path);
     }

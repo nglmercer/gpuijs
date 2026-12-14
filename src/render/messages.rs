@@ -113,7 +113,18 @@ impl Root {
                 match op.as_str() {
                     "play" => player.play(),
                     "pause" => player.pause(),
-                    "seek" => player.seek(value),
+                    "seek" => {
+                        player.seek(value);
+                        // A paused element emits no periodic timeupdate, so report the
+                        // landing position itself: browsers fire timeupdate as currentTime
+                        // changes, and a pause report races ahead of a same-task seek here.
+                        // The seek target stands in for the player's own position, which
+                        // lags the seek while a backend applies it asynchronously.
+                        self.bridge.event(id, "media", json!({
+                            "event": "timeupdate",
+                            "currentTime": value,
+                        }));
+                    }
                     "volume" => player.set_volume(value),
                     "rate" => player.set_rate(value),
                     _ => warn_once(&format!("media call {op}")),
@@ -144,6 +155,9 @@ impl Root {
                 let mut cull = self.cull.borrow_mut();
                 // What a commit changes must be laid out again before it can be culled.
                 let mut touched = IdSet::default();
+                // Media elements in detached subtrees, paused after the batch if still
+                // disconnected (a same-batch move re-attaches them and must not pause).
+                let mut detached_media = Vec::new();
                 for op in ops {
                     // A node moved among its siblings keeps its ancestors, so its style and size.
                     let moved_from = match &op {
@@ -224,6 +238,9 @@ impl Root {
                                 if let Some(node) = self.tree.nodes.get(&n) {
                                     self.changes.gone.push(n);
                                     self.smooth_scrolls.remove(&n);
+                                    if self.media.contains_key(&n) {
+                                        detached_media.push(n);
+                                    }
                                     stack.extend(&node.children);
                                 }
                             }
@@ -258,6 +275,26 @@ impl Root {
                 }
                 drop((measured, rects));
                 self.changes.gone.extend(freed);
+                // Removing a media element from the document pauses it, as a browser does:
+                // playback position and the player survive re-insertion, but decoder processes
+                // and audio output do not keep running for a detached element. `new Audio()`
+                // never generates a detach, so documentless playback is unaffected.
+                for id in detached_media {
+                    if tree_connected(&self.tree, id) {
+                        continue;
+                    }
+                    if let Some(Some(player)) = self.media.get_mut(&id) {
+                        if player.playing() {
+                            player.pause_and_release();
+                            // No further timeupdate reaches a detached element, so the pause
+                            // report carries the final position itself.
+                            self.bridge.event(id, "media", json!({
+                                "event": "pause",
+                                "currentTime": player.current_time(),
+                            }));
+                        }
+                    }
+                }
                 cull.invalidate(&self.tree, touched, &|n| self.cullable(n));
                 drop(cull);
                 self.sync_media();
@@ -265,6 +302,19 @@ impl Root {
         }
         self.dirty = true;
     }
+}
+
+/// Whether a node's parent chain reaches the document. Detached subtrees end at a
+/// parentless root instead, as do `new Audio()` elements never inserted into one.
+pub(super) fn tree_connected(tree: &crate::tree::Tree, id: u64) -> bool {
+    let mut current = Some(id);
+    while let Some(n) = current {
+        if n == crate::tree::HTML || n == crate::tree::BODY {
+            return true;
+        }
+        current = tree.nodes.get(&n).and_then(|node| node.parent);
+    }
+    false
 }
 
 #[cfg(test)]
