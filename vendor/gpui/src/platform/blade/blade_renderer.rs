@@ -367,6 +367,8 @@ struct BladePipelines {
     /// gpuijs patch: a blended group's composite replaces its texels (the shader blends
     /// with the copied target itself).
     groups_blend: gpu::RenderPipeline,
+    /// gpuijs patch: replacement-blended transparent writes used to recycle a group's texture.
+    group_clear: gpu::RenderPipeline,
     backdrop_downsample: gpu::RenderPipeline,
     backdrop_blur: gpu::RenderPipeline,
     backdrop_composite: gpu::RenderPipeline,
@@ -579,6 +581,24 @@ impl BladePipelines {
                 }],
                 multisample_state: gpu::MultisampleState::default(),
             }),
+            group_clear: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
+                name: "group clear",
+                data_layouts: &[&ShaderGroupSpritesData::layout()],
+                vertex: shader.at("vs_group_sprite"),
+                vertex_fetches: &[],
+                primitive: gpu::PrimitiveState {
+                    topology: gpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                fragment: Some(shader.at("fs_group_clear")),
+                color_targets: &[gpu::ColorTargetState {
+                    format: surface_info.format,
+                    blend: Some(gpu::BlendState::REPLACE),
+                    write_mask: gpu::ColorWrites::default(),
+                }],
+                multisample_state: gpu::MultisampleState::default(),
+            }),
             // gpuijs patch: the scratch passes overwrite every texel they read, so no blending;
             // the composite blends the blurred texels in, their alpha premultiplied in-shader.
             backdrop_downsample: gpu.create_render_pipeline(gpu::RenderPipelineDesc {
@@ -645,6 +665,7 @@ impl BladePipelines {
         gpu.destroy_render_pipeline(&mut self.surfaces);
         gpu.destroy_render_pipeline(&mut self.groups);
         gpu.destroy_render_pipeline(&mut self.groups_blend);
+        gpu.destroy_render_pipeline(&mut self.group_clear);
         gpu.destroy_render_pipeline(&mut self.backdrop_downsample);
         gpu.destroy_render_pipeline(&mut self.backdrop_blur);
         gpu.destroy_render_pipeline(&mut self.backdrop_composite);
@@ -689,6 +710,86 @@ pub struct BladeRenderer {
 
 /// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
 const MAX_GROUP_DEPTH: usize = 3;
+
+fn group_output_scissor(effect: &GroupEffect, viewport: gpu::Extent) -> Option<gpu::ScissorRect> {
+    let mut local = effect.content_bounds?;
+    let mut expand = 0.0f32;
+    if let Some((filter, _)) = &effect.filter {
+        expand = expand.max(filter.blur.0 * 3.0);
+        if let Some(shadow) = filter.drop_shadow {
+            expand = expand.max(
+                shadow.blur.0 * 3.0 + shadow.offset[0].abs().max(shadow.offset[1].abs()),
+            );
+        }
+    }
+    if expand > 0.0 {
+        local = local.dilate(ScaledPixels(expand));
+    }
+
+    let x0 = local.origin.x.0;
+    let y0 = local.origin.y.0;
+    let x1 = x0 + local.size.width.0;
+    let y1 = y0 + local.size.height.0;
+    let rs = effect.transform.rotation_scale;
+    let [tx, ty] = effect.transform.translation;
+    let mut min_x = f32::INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
+        let px = rs[0][0] * x + rs[0][1] * y + tx;
+        let py = rs[1][0] * x + rs[1][1] * y + ty;
+        min_x = min_x.min(px);
+        min_y = min_y.min(py);
+        max_x = max_x.max(px);
+        max_y = max_y.max(py);
+    }
+
+    let width = viewport.width as f32;
+    let height = viewport.height as f32;
+    let left = min_x.floor().max(0.0);
+    let top = min_y.floor().max(0.0);
+    let right = max_x.ceil().min(width);
+    let bottom = max_y.ceil().min(height);
+    let mask = effect.content_mask.bounds;
+    let left = left.max(mask.origin.x.0.floor()).max(0.0);
+    let top = top.max(mask.origin.y.0.floor()).max(0.0);
+    let right = right.min((mask.origin.x.0 + mask.size.width.0).ceil()).min(width);
+    let bottom = bottom.min((mask.origin.y.0 + mask.size.height.0).ceil()).min(height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(gpu::ScissorRect {
+        x: left as i32,
+        y: top as i32,
+        w: (right - left).ceil().max(1.0) as u32,
+        h: (bottom - top).ceil().max(1.0) as u32,
+    })
+}
+
+fn group_source_scissor(effect: &GroupEffect, viewport: gpu::Extent) -> Option<gpu::ScissorRect> {
+    let mut local = effect.content_bounds?;
+    if let Some((_, area)) = &effect.filter {
+        // Filter and drop-shadow scratch passes read transparent padding inside the
+        // element's filter area too, not only pixels a primitive painted.
+        local = local.union(area);
+    }
+    let width = viewport.width as f32;
+    let height = viewport.height as f32;
+    let left = local.origin.x.0.floor().max(0.0);
+    let top = local.origin.y.0.floor().max(0.0);
+    let right = (local.origin.x.0 + local.size.width.0).ceil().min(width);
+    let bottom = (local.origin.y.0 + local.size.height.0).ceil().min(height);
+    if right <= left || bottom <= top {
+        return None;
+    }
+    Some(gpu::ScissorRect {
+        x: left as i32,
+        y: top as i32,
+        w: (right - left).ceil().max(1.0) as u32,
+        h: (bottom - top).ceil().max(1.0) as u32,
+    })
+}
 
 impl BladeRenderer {
     pub fn new<I: raw_window_handle::HasWindowHandle + raw_window_handle::HasDisplayHandle>(
@@ -1196,6 +1297,53 @@ impl BladeRenderer {
         );
     }
 
+    /// Clears the region a group will paint and sample, so its texture can be reused
+    /// without a viewport-sized attachment clear.
+    fn clear_group_texture_region(
+        &mut self,
+        effect: &GroupEffect,
+        source_depth: usize,
+        globals: GlobalParams,
+    ) {
+        let Some(scissor) = group_source_scissor(effect, self.surface_config.size) else {
+            return;
+        };
+        let (_, view) = self.group_textures[source_depth - 1];
+        let width = self.surface_config.size.width as f32;
+        let height = self.surface_config.size.height as f32;
+        let mut group_locals = GroupSpriteParams::zeroed();
+        group_locals.rotation_scale = [1.0, 0.0, 0.0, 1.0];
+        group_locals.translation_opacity = [0.0, 0.0, 0.0, 0.0];
+        group_locals.mask_origin_size = [0.0, 0.0, width, height];
+
+        let mut pass = self.command_encoder.render(
+            "group recycle clear",
+            gpu::RenderTargetSet {
+                colors: &[gpu::RenderTarget {
+                    view,
+                    init_op: gpu::InitOp::DontCare,
+                    finish_op: gpu::FinishOp::Store,
+                }],
+                depth_stencil: None,
+            },
+        );
+        let mut encoder = pass.with(&self.pipelines.group_clear);
+        encoder.bind(
+            0,
+            &ShaderGroupSpritesData {
+                globals,
+                group_locals,
+                // The clear fragment samples nothing; these bindings only satisfy the shared layout.
+                t_sprite: self.blend_texture.1,
+                s_sprite: self.atlas_sampler,
+                t_dst: self.blend_texture.1,
+                s_dst: self.atlas_sampler,
+            },
+        );
+        encoder.set_scissor_rect(&scissor);
+        encoder.draw(0, 4, 0, 1);
+    }
+
     /// gpuijs patch: composites a group's offscreen pixels into `target` with the group's
     /// effect: the transform places them, the color matrix applies CSS `filter`, and the
     /// opacity scales alpha. `source_depth` is the 1-based nesting level the group drew into.
@@ -1382,6 +1530,9 @@ impl BladeRenderer {
         } else {
             &self.pipelines.groups
         });
+        let Some(scissor) = group_output_scissor(&effect, self.surface_config.size) else {
+            return;
+        };
         encoder.bind(
             0,
             &ShaderGroupSpritesData {
@@ -1394,6 +1545,7 @@ impl BladeRenderer {
                 s_dst: self.atlas_sampler,
             },
         );
+        encoder.set_scissor_rect(&scissor);
         encoder.draw(0, 4, 0, 1);
     }
 
@@ -1505,7 +1657,6 @@ impl BladeRenderer {
         // group's effect when the group's batches end. Groups nested deeper draw unaffected.
         let mut groups: Vec<(usize, GroupEffect)> = Vec::new();
         let mut current_target = frame_view;
-
         profiling::scope!("render pass");
         // gpuijs patch: backdrops are drawn between batches, in draw order: each blurs what its
         // group has drawn so far.
@@ -1548,21 +1699,11 @@ impl BladeRenderer {
                     };
                     self.composite_group(effect, depth + 1, target, globals);
                 }
-                // Every level opened here starts out empty.
-                let opened = next.len() > groups.len();
-                for depth in (groups.len() + 1)..next.len() {
-                    let view = self.group_textures[depth - 1].1;
-                    self.command_encoder.render(
-                        "group clear",
-                        gpu::RenderTargetSet {
-                            colors: &[gpu::RenderTarget {
-                                view,
-                                init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
-                                finish_op: gpu::FinishOp::Store,
-                            }],
-                            depth_stencil: None,
-                        },
-                    );
+                // Composite and filter passes only sample a group's pre-transform content/filter
+                // footprint. Clearing that footprint before the group paints is enough; sibling
+                // leftovers outside it are never read.
+                for level in groups.len()..next.len() {
+                    self.clear_group_texture_region(&next[level].1, level + 1, globals);
                 }
                 groups = next;
                 current_target = match groups.len().checked_sub(1) {
@@ -1574,10 +1715,7 @@ impl BladeRenderer {
                     gpu::RenderTargetSet {
                         colors: &[gpu::RenderTarget {
                             view: current_target,
-                            init_op: match opened {
-                                true => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
-                                false => gpu::InitOp::Load,
-                            },
+                            init_op: gpu::InitOp::Load,
                             finish_op: gpu::FinishOp::Store,
                         }],
                         depth_stencil: None,

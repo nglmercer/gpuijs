@@ -1755,6 +1755,13 @@ fn fs_group_sprite(input: GroupSpriteVarying) -> @location(0) vec4<f32> {
     return vec4<f32>(select(vec3<f32>(0.0), co / max(ao, 1e-6), ao > 0.0), ao);
 }
 
+// gpuijs patch: replacement-blended transparent clear for the region a group used.
+// Reusing the group vertex shader keeps this pipeline layout identical to compositing.
+@fragment
+fn fs_group_clear(_input: GroupSpriteVarying) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0);
+}
+
 // --- backdrop blur (gpuijs patch) --- //
 
 // CSS `backdrop-filter`/`filter: blur()`. Each pass draws the rectangle `dst_*` of its target
