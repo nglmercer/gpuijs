@@ -92,6 +92,7 @@ pub struct WaylandWindowState {
     title: String,
     min_size: Option<Size<Pixels>>,
     pub surface: wl_surface::WlSurface,
+    fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
     decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     app_id: Option<String>,
     appearance: WindowAppearance,
@@ -101,6 +102,7 @@ pub struct WaylandWindowState {
     outputs: HashMap<ObjectId, Output>,
     display: Option<(ObjectId, Output)>,
     globals: Globals,
+    gpu_context: BladeContext,
     renderer: BladeRenderer,
     bounds: Bounds<Pixels>,
     scale: f32,
@@ -132,6 +134,7 @@ impl WaylandWindowState {
     pub(crate) fn new(
         handle: AnyWindowHandle,
         surface: wl_surface::WlSurface,
+        fractional_scale: Option<wp_fractional_scale_v1::WpFractionalScaleV1>,
         xdg_surface: xdg_surface::XdgSurface,
         toplevel: xdg_toplevel::XdgToplevel,
         decoration: Option<zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
@@ -169,6 +172,7 @@ impl WaylandWindowState {
             hidden: false,
             title: String::new(),
             min_size: options.window_min_size,
+            fractional_scale,
             surface,
             decoration,
             app_id: None,
@@ -176,6 +180,7 @@ impl WaylandWindowState {
             toplevel,
             viewport,
             globals,
+            gpu_context: gpu_context.clone(),
             outputs: HashMap::default(),
             display: None,
             renderer,
@@ -230,20 +235,26 @@ impl WaylandWindowState {
         }
     }
 
-    fn recreate_xdg_shell_role(&mut self) {
-        if let Some(decoration) = self.decoration.take() {
-            decoration.destroy();
-        }
-        self.toplevel.destroy();
-        self.xdg_surface.destroy();
-
-        let xdg_surface = self.globals.wm_base.get_xdg_surface(
-            &self.surface,
-            &self.globals.qh,
-            self.surface.id(),
-        );
-        let toplevel = xdg_surface.get_toplevel(&self.globals.qh, self.surface.id());
-        self.decoration = self
+    fn recreate_surface(&mut self) {
+        let old_surface_id = self.surface.id();
+        let surface = self.globals.compositor.create_surface(&self.globals.qh, ());
+        let xdg_surface =
+            self.globals
+                .wm_base
+                .get_xdg_surface(&surface, &self.globals.qh, surface.id());
+        let toplevel = xdg_surface.get_toplevel(&self.globals.qh, surface.id());
+        let fractional_scale =
+            self.globals
+                .fractional_scale_manager
+                .as_ref()
+                .map(|fractional_scale_manager| {
+                    fractional_scale_manager.get_fractional_scale(
+                        &surface,
+                        &self.globals.qh,
+                        surface.id(),
+                    )
+                });
+        let decoration = self
             .globals
             .decoration_manager
             .as_ref()
@@ -251,21 +262,99 @@ impl WaylandWindowState {
                 let decoration = decoration_manager.get_toplevel_decoration(
                     &toplevel,
                     &self.globals.qh,
-                    self.surface.id(),
+                    surface.id(),
                 );
                 decoration.set_mode(self.decorations.to_xdg());
                 decoration
             });
+        let viewport = self
+            .globals
+            .viewporter
+            .as_ref()
+            .map(|viewporter| viewporter.get_viewport(&surface, &self.globals.qh, ()));
+
+        let raw_window = RawWindow {
+            window: surface.id().as_ptr().cast::<c_void>(),
+            display: surface
+                .backend()
+                .upgrade()
+                .unwrap()
+                .display_ptr()
+                .cast::<c_void>(),
+        };
+        let device_size = self.bounds.to_device_pixels(self.scale).size;
+        let config = BladeSurfaceConfig {
+            size: gpu::Extent {
+                width: device_size.width.0.max(1) as u32,
+                height: device_size.height.0.max(1) as u32,
+                depth: 1,
+            },
+            transparent: true,
+        };
+        let renderer = match BladeRenderer::new(&self.gpu_context, &raw_window, config) {
+            Ok(renderer) => renderer,
+            Err(error) => {
+                if let Some(decoration) = decoration {
+                    decoration.destroy();
+                }
+                toplevel.destroy();
+                xdg_surface.destroy();
+                if let Some(viewport) = viewport {
+                    viewport.destroy();
+                }
+                if let Some(fractional_scale) = fractional_scale {
+                    fractional_scale.destroy();
+                }
+                surface.destroy();
+                log::error!("could not recreate a hidden Wayland window surface: {error:#}");
+                return;
+            }
+        };
+
         if self.maximized {
             toplevel.set_maximized();
         }
         if self.fullscreen {
             toplevel.set_fullscreen(None);
         }
+
+        let mut old_renderer = std::mem::replace(&mut self.renderer, renderer);
+        old_renderer.destroy();
+        if let Some(decoration) = self.decoration.take() {
+            decoration.destroy();
+        }
+        let had_blur = self.blur.is_some();
+        if let Some(blur) = self.blur.take() {
+            blur.release();
+        }
+        self.toplevel.destroy();
+        if let Some(viewport) = self.viewport.take() {
+            viewport.destroy();
+        }
+        if let Some(fractional_scale) = self.fractional_scale.take() {
+            fractional_scale.destroy();
+        }
+        self.xdg_surface.destroy();
+        self.surface.destroy();
+
+        self.surface = surface;
+        self.fractional_scale = fractional_scale;
+        self.decoration = decoration;
         self.xdg_surface = xdg_surface;
         self.toplevel = toplevel;
+        self.viewport = viewport;
+        if had_blur && let Some(blur_manager) = self.globals.blur_manager.as_ref() {
+            let blur = blur_manager.create(&self.surface, &self.globals.qh, ());
+            blur.commit();
+            self.blur = Some(blur);
+        }
+        self.outputs.clear();
+        self.display = None;
         self.acknowledged_first_configure = false;
         self.in_progress_configure = None;
+        self.client
+            .move_window_surface(&old_surface_id, self.surface.id());
+        self.surface.commit();
     }
 }
 
@@ -293,6 +382,9 @@ impl Drop for WaylandWindow {
         state.toplevel.destroy();
         if let Some(viewport) = &state.viewport {
             viewport.destroy();
+        }
+        if let Some(fractional_scale) = &state.fractional_scale {
+            fractional_scale.destroy();
         }
         state.xdg_surface.destroy();
         state.surface.destroy();
@@ -342,9 +434,17 @@ impl WaylandWindow {
             toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
         }
 
-        if let Some(fractional_scale_manager) = globals.fractional_scale_manager.as_ref() {
-            fractional_scale_manager.get_fractional_scale(&surface, &globals.qh, surface.id());
-        }
+        let fractional_scale =
+            globals
+                .fractional_scale_manager
+                .as_ref()
+                .map(|fractional_scale_manager| {
+                    fractional_scale_manager.get_fractional_scale(
+                        &surface,
+                        &globals.qh,
+                        surface.id(),
+                    )
+                });
 
         // Attempt to set up window decorations based on the requested configuration
         let decoration = globals
@@ -363,6 +463,7 @@ impl WaylandWindow {
             state: Rc::new(RefCell::new(WaylandWindowState::new(
                 handle,
                 surface.clone(),
+                fractional_scale,
                 xdg_surface,
                 toplevel,
                 decoration,
@@ -1008,9 +1109,10 @@ impl PlatformWindow for WaylandWindow {
             state.hidden = false;
             // Weston does not send another configure when an already-used
             // xdg_toplevel is remapped, even though xdg-shell requires the
-            // client to wait for one. Recreate the role objects so the
-            // compositor treats this as a fresh initial commit.
-            state.recreate_xdg_shell_role();
+            // client to wait for one. Recreate the surface instead: unlike
+            // recreating only its role objects, this is valid on compositors
+            // that do not allow a wl_surface's role to be assigned again.
+            state.recreate_surface();
             state.toplevel.set_title(state.title.clone());
             if let Some(id) = &state.app_id {
                 state.toplevel.set_app_id(id.clone());
@@ -1070,8 +1172,9 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn zoom(&self) {
-        let state = self.borrow();
-        if !state.maximized {
+        let mut state = self.borrow_mut();
+        let maximized = !state.maximized;
+        if maximized {
             state.toplevel.set_maximized();
         } else {
             state.toplevel.unset_maximized();
@@ -1080,7 +1183,8 @@ impl PlatformWindow for WaylandWindow {
 
     fn toggle_fullscreen(&self) {
         let mut state = self.borrow_mut();
-        if !state.fullscreen {
+        let fullscreen = !state.fullscreen;
+        if fullscreen {
             state.toplevel.set_fullscreen(None);
         } else {
             state.toplevel.unset_fullscreen();

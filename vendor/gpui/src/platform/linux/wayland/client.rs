@@ -372,6 +372,27 @@ impl WaylandClientStatePtr {
         }
     }
 
+    pub fn move_window_surface(&self, old_surface_id: &ObjectId, new_surface_id: ObjectId) {
+        let client = self.get_client();
+        let mut state = client.borrow_mut();
+        let Some(window) = state.windows.remove(old_surface_id) else {
+            return;
+        };
+        if let Some(focused) = state.mouse_focused_window.take() {
+            state.mouse_focused_window = (!focused.ptr_eq(&window)).then_some(focused);
+        }
+        if let Some(focused) = state.keyboard_focused_window.take() {
+            state.keyboard_focused_window = (!focused.ptr_eq(&window)).then_some(focused);
+        }
+        if matches!(
+            &state.pending_activation,
+            Some(PendingActivation::Window(id)) if id == old_surface_id
+        ) {
+            state.pending_activation = Some(PendingActivation::Window(new_surface_id.clone()));
+        }
+        state.windows.insert(new_surface_id, window);
+    }
+
     pub fn drop_window(&self, surface_id: &ObjectId) {
         let mut client = self.get_client();
         let mut state = client.borrow_mut();
