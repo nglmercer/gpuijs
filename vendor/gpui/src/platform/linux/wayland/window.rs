@@ -229,6 +229,44 @@ impl WaylandWindowState {
             WindowDecorations::Client => self.client_inset.unwrap_or(px(0.0)),
         }
     }
+
+    fn recreate_xdg_shell_role(&mut self) {
+        if let Some(decoration) = self.decoration.take() {
+            decoration.destroy();
+        }
+        self.toplevel.destroy();
+        self.xdg_surface.destroy();
+
+        let xdg_surface = self.globals.wm_base.get_xdg_surface(
+            &self.surface,
+            &self.globals.qh,
+            self.surface.id(),
+        );
+        let toplevel = xdg_surface.get_toplevel(&self.globals.qh, self.surface.id());
+        self.decoration = self
+            .globals
+            .decoration_manager
+            .as_ref()
+            .map(|decoration_manager| {
+                let decoration = decoration_manager.get_toplevel_decoration(
+                    &toplevel,
+                    &self.globals.qh,
+                    self.surface.id(),
+                );
+                decoration.set_mode(self.decorations.to_xdg());
+                decoration
+            });
+        if self.maximized {
+            toplevel.set_maximized();
+        }
+        if self.fullscreen {
+            toplevel.set_fullscreen(None);
+        }
+        self.xdg_surface = xdg_surface;
+        self.toplevel = toplevel;
+        self.acknowledged_first_configure = false;
+        self.in_progress_configure = None;
+    }
 }
 
 pub(crate) struct WaylandWindow(pub WaylandWindowStatePtr);
@@ -968,14 +1006,19 @@ impl PlatformWindow for WaylandWindow {
         let mut state = self.borrow_mut();
         if state.hidden {
             state.hidden = false;
-            // Unmapping resets toplevel attributes. Commit without a buffer
-            // and wait for the compositor's configure before attaching one.
+            // Weston does not send another configure when an already-used
+            // xdg_toplevel is remapped, even though xdg-shell requires the
+            // client to wait for one. Recreate the role objects so the
+            // compositor treats this as a fresh initial commit.
+            state.recreate_xdg_shell_role();
             state.toplevel.set_title(state.title.clone());
             if let Some(id) = &state.app_id {
                 state.toplevel.set_app_id(id.clone());
             }
             if let Some(size) = state.min_size {
-                state.toplevel.set_min_size(size.width.0 as i32, size.height.0 as i32);
+                state
+                    .toplevel
+                    .set_min_size(size.width.0 as i32, size.height.0 as i32);
             }
             state.surface.commit();
         }
