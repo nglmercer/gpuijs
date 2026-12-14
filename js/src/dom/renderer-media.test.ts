@@ -106,6 +106,25 @@ test("media calls go to the host after the element's commit, and its reports upd
   expect(sent.filter(isFrame("settled"))).toEqual([]);
 });
 
+test("a detached media element reaches the host before its first play call and receives reports", async () => {
+  const { r, sent } = setup(h("div", null));
+  await tick();
+  const audio = r.createElement("audio") as HostElement;
+  const heard: string[] = [];
+  (audio as HostElement & { src: string }).src = "/tone.m4a";
+  audio.addEventListener("ended", () => heard.push("ended"));
+
+  await audio.play!();
+  const playIndex = sent.findIndex((frame) => frame.t === "media" && frame.id === hostId(audio) && frame.op === "play");
+  expect(playIndex).toBeGreaterThanOrEqual(0);
+  const beforePlay = sent.slice(0, playIndex).filter(isFrame("commit")).flatMap(commitOps);
+  expect(beforePlay.some((op) => isOp("el")(op) && op.el[0] === hostId(audio) && op.el[1] === "audio")).toBe(true);
+  expect(beforePlay.some((op) => isOp("set")(op) && op.set[0] === hostId(audio) && op.set[1].src === "/tone.m4a")).toBe(true);
+
+  r.dispatch({ type: "media", id: audio.hid, event: "ended", currentTime: 8 });
+  expect([audio.currentTime, audio.ended, audio.paused, heard]).toEqual([8, true, true, ["ended"]]);
+});
+
 function jpegWithOrientation(jpeg: Buffer, orientation: number) {
   const tiff = Buffer.alloc(26);
   tiff.write("II", 0, "latin1");

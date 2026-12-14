@@ -127,7 +127,7 @@ export function createRenderer(
     paint: commits.paint,
     // `play()`, `pause()`, `currentTime = s`... after the commits that made the element.
     media(n, op, value = 0) {
-      flush();
+      flushStyleWrites();
       if (n.hid != null) send({ t: "media", id: n.hid, op, value });
     },
     // A details opened or closed: the others in its `name` group close, and `toggle` fires once
