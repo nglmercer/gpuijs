@@ -684,14 +684,14 @@ fn probe(src: &str) -> Result<Metadata> {
         .as_ref()
         .and_then(|format| format.format_name.as_deref())
         .unwrap_or("");
-    // MPEG transport and program stream timestamps are clock offsets rather
-    // than authored presentation lead-in, so normalize them to the earliest
+    // MPEG transport/program stream and HLS timestamps are clock offsets
+    // rather than authored presentation lead-in, so normalize them to the earliest
     // stream timestamp. Do not apply that normalization to MP4/Mov: there a
     // positive start can come from an empty edit, which is authored lead-in even
     // when the container start time is the same as the first media timestamp.
     let mpeg_system_stream = format_name
         .split(',')
-        .any(|name| matches!(name, "mpeg" | "mpegts"));
+        .any(|name| matches!(name, "hls" | "mpeg" | "mpegts"));
     let container_start = if mpeg_system_stream {
         seconds(
             probe
@@ -1611,6 +1611,47 @@ mod tests {
         Some(path)
     }
 
+    fn test_hls_stream() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg HLS timestamp test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let index = TEST_FILE.fetch_add(1, Ordering::SeqCst);
+        let dir =
+            std::env::temp_dir().join(format!("gpuijs-media-hls-{}-{index}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let segment = dir.join("seg0.ts");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=25:duration=1")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
+            .arg("-f")
+            .arg("mpegts")
+            .arg(&segment)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(
+            dir.join("index.m3u8"),
+            "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n#EXTINF:1.0,\nseg0.ts\n#EXT-X-ENDLIST\n",
+        )
+        .unwrap();
+        Some(dir)
+    }
+
     fn test_delayed_audio_only_mp4() -> Option<std::path::PathBuf> {
         if !ffmpeg_available() {
             eprintln!("skipping FFmpeg MP4 empty-edit test: ffmpeg/ffprobe are unavailable");
@@ -1841,6 +1882,27 @@ mod tests {
             metadata.video_start
         );
         remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_probe_does_not_treat_hls_clock_as_lead_in() {
+        let Some(dir) = test_hls_stream() else {
+            return;
+        };
+        let playlist = dir.join("index.m3u8");
+        let metadata = probe(playlist.to_str().unwrap()).unwrap();
+        assert!(metadata.has_audio && metadata.has_video);
+        assert!(
+            metadata.audio_start < 0.1,
+            "HLS clock became audio lead-in: {}",
+            metadata.audio_start
+        );
+        assert!(
+            metadata.video_start < 0.25,
+            "HLS clock became video lead-in: {}",
+            metadata.video_start
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
