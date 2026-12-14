@@ -944,6 +944,32 @@ impl Player {
         duration.is_finite() && self.raw_time() >= duration - 0.05
     }
 
+    fn playback_finished(&self, decoder_eof: bool, audio_eof: bool) -> bool {
+        let Some(metadata) = &self.metadata else {
+            return self.ended();
+        };
+        let duration = self.duration();
+        if duration.is_finite() {
+            if !self.ended() {
+                return false;
+            }
+            if metadata.has_audio && !self.audio_unavailable {
+                if let Some(audio) = &self.audio {
+                    // PCM is decoded ahead of the output device. Do not end while the part
+                    // already inside the duration is still waiting in that queue.
+                    return audio_eof
+                        || audio
+                            .media_time()
+                            .is_some_and(|time| time >= duration - 0.05);
+                }
+            }
+            return true;
+        }
+        let video_done = !(self.video && metadata.has_video) || decoder_eof;
+        let audio_done = !(metadata.has_audio && !self.audio_unavailable) || audio_eof;
+        video_done && audio_done
+    }
+
     fn copy_frames(&mut self) {
         let Some(metadata) = self.metadata.clone() else {
             return;
@@ -1061,7 +1087,7 @@ impl Player {
             return false;
         }
         if self.playing {
-            let stream_ended = self.ended() || decoder_eof || (!self.video && audio_eof);
+            let stream_ended = self.playback_finished(decoder_eof, audio_eof);
             if stream_ended {
                 if self.looping {
                     self.position = 0.0;
@@ -1183,6 +1209,36 @@ mod tests {
             .arg("lavfi")
             .arg("-i")
             .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        Some(path)
+    }
+
+    fn test_shorter_video_longer_audio() -> Option<std::path::PathBuf> {
+        if !ffmpeg_available() {
+            eprintln!("skipping FFmpeg stream-end test: ffmpeg/ffprobe are unavailable");
+            return None;
+        }
+        let path = test_path("mp4");
+        let status = Command::new(ffmpeg())
+            .arg("-nostdin")
+            .arg("-v")
+            .arg("error")
+            .arg("-y")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("testsrc=size=64x48:rate=10:duration=0.4")
+            .arg("-f")
+            .arg("lavfi")
+            .arg("-i")
+            .arg("sine=frequency=440:sample_rate=8000:duration=1.2")
+            .arg("-pix_fmt")
+            .arg("yuv420p")
+            .arg("-c:a")
+            .arg("aac")
             .arg(&path)
             .status()
             .unwrap();
@@ -1373,6 +1429,39 @@ mod tests {
         drop(player);
         remove_test_file(&path);
         remove_test_file(&image);
+    }
+
+    #[test]
+    fn ffmpeg_video_picture_eof_does_not_end_longer_audio() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_shorter_video_longer_audio() else {
+            return;
+        };
+        let mut player = Player::open(path.to_str().unwrap(), true).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        player.play();
+        let started = Instant::now();
+        let mut ended = None;
+        while started.elapsed() < Duration::from_millis(2200) {
+            player.poll(&mut events);
+            if events.iter().any(|event| event["event"] == "ended") {
+                ended = Some(started.elapsed());
+                break;
+            }
+            thread::sleep(Duration::from_millis(15));
+        }
+        let ended = ended.unwrap_or_else(|| panic!("playback never ended: {events:?}"));
+        assert!(ended >= Duration::from_millis(700), "ended after {ended:?}");
+        drop(player);
+        remove_test_file(&path);
     }
 
     #[test]
