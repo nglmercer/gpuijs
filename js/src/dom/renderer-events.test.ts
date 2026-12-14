@@ -362,6 +362,25 @@ test("React handlers bubble out of a portal to the component that rendered it", 
   expect(seen).toEqual(["drawer capture", "item", "drawer"]);
 });
 
+test("coalesced pointer moves include earlier positions in order for DOM and React", async () => {
+  const received: number[][] = [];
+  const sample = (event: PointerEvent) => {
+    const points = event.getCoalescedEvents();
+    expect(points.every(point => point.target === event.target && point.buttons === 1)).toBe(true);
+    received.push(points.map(point => point.clientX));
+  };
+  const { r } = setup(h("div", { onPointerMove: (event) => sample((event as TestEvent & { nativeEvent: PointerEvent }).nativeEvent) }));
+  await tick();
+  const target = r.body.children[0];
+  target.addEventListener("pointermove", sample as EventListener);
+
+  r.dispatch({
+    type: "mousemove", id: target.hid, buttons: 1, clientX: 30, clientY: 20,
+    coalescedPositions: [[10, 18], [20, 19]],
+  });
+  expect(received).toEqual([[10, 20, 30], [10, 20, 30]]);
+});
+
 test("pointer capture sends moves and the release to the capturing node until the release", async () => {
   const seen: unknown[] = [];
   let handle!: HostElement;

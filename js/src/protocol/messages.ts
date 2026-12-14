@@ -124,6 +124,8 @@ export interface InputFields {
   detail?: number;
   clientX?: number;
   clientY?: number;
+  /** Earlier positions bundled into an incoming pointer move. */
+  coalescedPositions?: readonly (readonly [number, number])[];
   deltaX?: number;
   deltaY?: number;
   deltaZ?: number;

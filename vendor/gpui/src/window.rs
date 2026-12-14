@@ -862,6 +862,31 @@ impl Frame {
     }
 }
 
+struct QueuedInput {
+    event: PlatformInput,
+    earlier_positions: Vec<Point<Pixels>>,
+}
+
+fn enqueue_input(queue: &mut VecDeque<QueuedInput>, event: PlatformInput) {
+    // Only merge adjacent drag samples waiting for JS. A release, another input type,
+    // or a button/modifier change must retain its exact place in the queue.
+    if let PlatformInput::MouseMove(next) = &event
+        && next.pressed_button.is_some()
+        && let Some(tail) = queue.back_mut()
+        && let PlatformInput::MouseMove(previous) = &tail.event
+        && previous.pressed_button == next.pressed_button
+        && previous.modifiers == next.modifiers
+    {
+        tail.earlier_positions.push(previous.position);
+        tail.event = event;
+        return;
+    }
+    queue.push_back(QueuedInput {
+        event,
+        earlier_positions: Vec::new(),
+    });
+}
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -906,7 +931,8 @@ pub struct Window {
     before_discrete_input: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
     input_busy: Option<Rc<Cell<bool>>>,
     defer_discrete_input: bool,
-    queued_input: VecDeque<PlatformInput>,
+    queued_input: VecDeque<QueuedInput>,
+    earlier_mouse_positions: Vec<Point<Pixels>>,
     mouse_position: Point<Pixels>,
     platform_pointer_input: bool,
     pointer_inside: bool,
@@ -1353,6 +1379,7 @@ impl Window {
             input_busy: None,
             defer_discrete_input: false,
             queued_input: VecDeque::new(),
+            earlier_mouse_positions: Vec::new(),
             mouse_position,
             platform_pointer_input: true,
             pointer_inside: hovered.get(),
@@ -4392,11 +4419,19 @@ impl Window {
 
     /// gpuijs patch: dispatch the oldest queued platform input, if one is waiting.
     pub fn dispatch_deferred_input(&mut self, cx: &mut App) -> bool {
-        let Some(event) = self.queued_input.pop_front() else {
+        let Some(queued) = self.queued_input.pop_front() else {
             return false;
         };
-        self.dispatch_event_inner(event, cx, true);
+        let previous =
+            std::mem::replace(&mut self.earlier_mouse_positions, queued.earlier_positions);
+        self.dispatch_event_inner(queued.event, cx, true);
+        self.earlier_mouse_positions = previous;
         true
+    }
+
+    /// Earlier positions batched into the queued mouse motion currently being dispatched.
+    pub fn earlier_mouse_positions(&self) -> &[Point<Pixels>] {
+        &self.earlier_mouse_positions
     }
 
     /// Dispatch a mouse or keyboard event on the window.
@@ -4416,7 +4451,7 @@ impl Window {
         let mut prepare = None;
         let input_busy = self.input_busy.as_ref().is_some_and(|busy| busy.get());
         if !from_queue && (input_busy || !self.queued_input.is_empty()) {
-            self.queued_input.push_back(event);
+            enqueue_input(&mut self.queued_input, event);
             return DispatchEventResult::default();
         }
         if discrete {
@@ -4427,7 +4462,7 @@ impl Window {
             }
             if self.defer_discrete_input {
                 self.defer_discrete_input = false;
-                self.queued_input.push_back(event);
+                enqueue_input(&mut self.queued_input, event);
                 return DispatchEventResult::default();
             }
         }
