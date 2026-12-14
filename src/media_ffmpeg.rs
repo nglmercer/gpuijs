@@ -326,6 +326,16 @@ impl AudioSink {
         }
     }
 
+    /// Kills the FFmpeg audio decoder and drops buffered PCM, keeping the output stream so a
+    /// later `restart` can resume decoding without reopening the device.
+    fn release_decoder(&mut self) {
+        self.decoder = None;
+        if let Ok(mut state) = self.state.lock() {
+            state.samples.clear();
+            state.silence_frames = 0;
+        }
+    }
+
     fn set_volume(&mut self, volume: f64) {
         if let Ok(mut state) = self.state.lock() {
             state.volume = volume as f32;
@@ -1043,6 +1053,20 @@ impl Player {
         self.playing = false;
         if let Some(audio) = &mut self.audio {
             audio.pause();
+        }
+    }
+
+    /// Pauses and releases the decoder processes, for an element removed from the document:
+    /// playback position survives re-insertion, but a detached element must not keep FFmpeg
+    /// workers and audio output running. Playing it again restarts decoding where it paused.
+    pub fn pause_and_release(&mut self) {
+        self.pause();
+        self.decoder = None;
+        // A sink still being constructed would attach afterwards and spawn a decoder for a
+        // paused element. Dropping the receiver discards it when construction finishes.
+        self.audio_pending = None;
+        if let Some(audio) = &mut self.audio {
+            audio.release_decoder();
         }
     }
 
@@ -1835,6 +1859,64 @@ mod tests {
             events.iter().any(|event| event["event"] == "ended"),
             "audio-only playback never ended: {events:?}"
         );
+        drop(player);
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn pause_and_release_drops_decoders_and_keeps_position() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_audio_duration(2.0) else { return };
+        let mut player = Player::open(path.to_str().unwrap(), false).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        for _ in 0..200 {
+            player.poll(&mut events);
+            if player.audio.is_some() || player.audio_unavailable {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        player.play();
+        assert!(player.playing());
+        // Let playback advance and decoding spin up.
+        for _ in 0..40 {
+            player.poll(&mut events);
+            thread::sleep(Duration::from_millis(10));
+        }
+        player.pause_and_release();
+        assert!(!player.playing(), "detach-paused player must not be playing");
+        assert!(player.decoder.is_none(), "video decoder released");
+        assert!(player.audio_pending.is_none(), "pending sink construction discarded");
+        assert!(
+            player.audio.as_ref().map_or(true, |audio| !audio.has_decoder()),
+            "audio decoder released"
+        );
+        // Replaying restarts decoding at the paused position rather than from zero.
+        let position = player.position;
+        player.play();
+        assert!(player.playing());
+        if player.audio.is_some() {
+            for _ in 0..100 {
+                player.poll(&mut events);
+                if player.audio.as_ref().is_some_and(|audio| audio.has_decoder()) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            assert!(
+                player.audio.as_ref().is_some_and(|audio| audio.has_decoder()),
+                "replaying restarts the audio decoder"
+            );
+        }
+        assert!(player.position >= position, "position is not rewinded by re-play");
         drop(player);
         remove_test_file(&path);
     }
