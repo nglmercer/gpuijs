@@ -22,6 +22,10 @@ gpuijs is built to keep input-to-pixel latency low. Much of what's slow in a bro
 - **Don't virtualize long lists.** gpuijs culls off-screen children natively. Render the list.
 - **Keep keys stable.** Keyed reorders are cheap, while remounts rebuild host nodes.
 
+## Software rasterizers
+
+On a CPU/software Vulkan rasterizer such as llvmpipe (common in VMs and WSL), gpuijs trades visual fidelity for interactivity: `filter`/`backdrop-filter` blur passes are omitted and shadows keep unblurred silhouettes. Color filters, opacity, transforms, clipping, masks and blend modes still render exactly. Set `GPUIJS_SOFTWARE_EFFECTS=full` to keep exact effects when measuring or when fidelity matters more than latency.
+
 ## Frame profiling
 
 Set `GPUIJS_PROFILE` to print a timing breakdown for every frame to stderr:

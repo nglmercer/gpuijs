@@ -305,6 +305,29 @@ impl Scene {
         self.groups.iter().any(|g| g.effect.blend != BlendMode::Normal)
     }
 
+    /// gpuijs patch: for each group, whether a non-normal blend group's nearest enclosing
+    /// group is this one. Only that nearest group needs offscreen isolation when its own
+    /// composite effect is degraded away; inner groups already isolate more deeply nested blending.
+    pub(crate) fn direct_blended_descendant_mask(&self) -> Vec<bool> {
+        let mut direct = vec![false; self.groups.len()];
+        let mut open_groups: Vec<usize> = Vec::new();
+        for (index, group) in self.groups.iter().enumerate() {
+            while open_groups
+                .last()
+                .is_some_and(|open| group.start >= self.groups[*open].end)
+            {
+                open_groups.pop();
+            }
+            if let Some(parent) = open_groups.last().copied()
+                && group.effect.blend != BlendMode::Normal
+            {
+                direct[parent] = true;
+            }
+            open_groups.push(index);
+        }
+        direct
+    }
+
     /// gpuijs patch: the groups drawing `order`, outermost first.
     pub(crate) fn groups_at(&self, order: DrawOrder) -> impl Iterator<Item = (usize, GroupEffect)> + '_ {
         let started = self.groups.partition_point(|g| g.start <= order);

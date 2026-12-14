@@ -10,6 +10,7 @@ gpuijs is configured by convention. Environment variables cover the rest: overri
 | `GPUIJS_PRODUCTION` | CLI | With `dev`: bundle production builds of the framework and libraries, and minify, as `build` does. Use it for benchmarks. |
 | `GPUIJS_WINDOW_SIZE` | Host | `WIDTHxHEIGHT`, like `1440x900`. Opens the window at that size, overriding `new Window()`'s `width` and `height`. |
 | `GPUIJS_PROFILE` | Host | Prints a per-frame timing breakdown to stderr. See [Performance](performance.html#frame-profiling). |
+| `GPUIJS_SOFTWARE_EFFECTS` | Host | On a software rasterizer, `full` keeps exact blur and shadow rendering. By default gpuijs drops blur passes and keeps only unblurred shadow silhouettes there so VMs stay interactive. |
 | `GPUIJS_BENCH_SOCKET` | Host | A Unix socket path where the host listens for a benchmark driver. See [Performance](performance.html#benchmark-driver). |
 | `ROUTE` | App | The initial URL path, like `/settings`, for apps with a client-side router |
 
