@@ -113,7 +113,16 @@ impl Root {
                 match op.as_str() {
                     "play" => player.play(),
                     "pause" => player.pause(),
-                    "seek" => player.seek(value),
+                    "seek" => {
+                        player.seek(value);
+                        // A paused element emits no periodic timeupdate, so report the
+                        // landing position itself: browsers fire timeupdate as currentTime
+                        // changes, and a pause report races ahead of a same-task seek here.
+                        self.bridge.event(id, "media", json!({
+                            "event": "timeupdate",
+                            "currentTime": player.current_time(),
+                        }));
+                    }
                     "volume" => player.set_volume(value),
                     "rate" => player.set_rate(value),
                     _ => warn_once(&format!("media call {op}")),
@@ -295,7 +304,7 @@ impl Root {
 
 /// Whether a node's parent chain reaches the document. Detached subtrees end at a
 /// parentless root instead, as do `new Audio()` elements never inserted into one.
-fn tree_connected(tree: &crate::tree::Tree, id: u64) -> bool {
+pub(super) fn tree_connected(tree: &crate::tree::Tree, id: u64) -> bool {
     let mut current = Some(id);
     while let Some(n) = current {
         if n == crate::tree::HTML || n == crate::tree::BODY {
