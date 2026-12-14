@@ -39,6 +39,7 @@ pub struct Player {
     pub looping: bool,
     metadata: Option<Metadata>,
     probing: Option<Receiver<Result<Metadata>>>,
+    probe_started_at: Option<Instant>,
     pending_error: Option<String>,
     decoder: Option<Decoder>,
     audio: Option<AudioSink>,
@@ -128,7 +129,7 @@ struct AudioState {
     output_failed: bool,
     /// When logical playback first asked the platform stream to start.
     play_requested_at: Option<Instant>,
-    /// Last time the platform output callback serviced the stream.
+    /// Last time the platform output callback advanced the playback clock.
     last_output_at: Option<Instant>,
     /// Incremented for every seek/restart so a dying decoder cannot write stale PCM.
     epoch: u64,
@@ -387,7 +388,7 @@ where
                     }
                     return;
                 };
-                state.last_output_at = Some(Instant::now());
+                let consumed_before = state.consumed_samples;
                 for frame in data.chunks_mut(channels) {
                     let silent_frame = state.playing && state.silence_frames > 0;
                     if silent_frame {
@@ -417,6 +418,12 @@ where
                         };
                         *output = T::from_sample(sample);
                     }
+                }
+                // Empty or corked callbacks do not advance the output clock. Only real
+                // consumption proves that queued PCM can drain; otherwise the player would
+                // wait forever behind a suspended device (WSLg's RDP sink can do this).
+                if state.consumed_samples != consumed_before {
+                    state.last_output_at = Some(Instant::now());
                 }
             },
             |error| eprintln!("[gpuijs] audio output stream error: {error}"),
@@ -475,7 +482,7 @@ impl AudioDecoder {
         state: Arc<Mutex<AudioState>>,
         epoch: u64,
     ) -> Result<AudioDecoder> {
-        let mut command = Command::new(ffmpeg());
+        let mut command = media_command(&ffmpeg());
         command.arg("-nostdin").arg("-v").arg("error");
         if start > 0.0 {
             command.arg("-ss").arg(format!("{start:.3}"));
@@ -588,6 +595,25 @@ struct ProbeFormat {
     format_name: Option<String>,
 }
 
+/// Creates a Command for ffmpeg/ffprobe with a sanitized environment.
+///
+/// Under WSL, inheriting the full host environment in a multi-threaded process can cause
+/// child processes to hang during startup (likely due to WSL interop variables or the very
+/// long PATH inherited through Windows interop). Clearing the environment and passing only
+/// what ffmpeg needs avoids the hang.
+fn media_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
+    // Only pass through what ffmpeg/ffprobe actually needs: PATH for finding the binary
+    // itself (when not absolute), HOME for config, and LANG/LC_* for locale. Skip WSL
+    // interop and host-specific variables that can cause startup hangs.
+    for key in ["PATH", "HOME", "USERPROFILE", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"] {
+        if let Ok(value) = std::env::var(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd
+}
+
 fn ffmpeg() -> String {
     std::env::var("GPUIJS_FFMPEG").unwrap_or_else(|_| "ffmpeg".to_owned())
 }
@@ -618,7 +644,7 @@ fn seconds(value: Option<&str>) -> Option<f64> {
 }
 
 fn probe(src: &str) -> Result<Metadata> {
-    let output = Command::new(ffprobe())
+    let output = media_command(&ffprobe())
         .arg("-v")
         .arg("error")
         .arg("-show_entries")
@@ -626,6 +652,7 @@ fn probe(src: &str) -> Result<Metadata> {
         .arg("-of")
         .arg("json")
         .arg(src)
+        .stdin(std::process::Stdio::null())
         .output()
         .context("start ffprobe")?;
     if !output.status.success() {
@@ -727,7 +754,7 @@ fn probe(src: &str) -> Result<Metadata> {
 
 impl Decoder {
     fn spawn(src: &str, start: f64, metadata: &Metadata) -> Result<Decoder> {
-        let mut command = Command::new(ffmpeg());
+        let mut command = media_command(&ffmpeg());
         command.arg("-nostdin").arg("-v").arg("error");
         if start > 0.0 {
             command.arg("-ss").arg(format!("{start:.3}"));
@@ -826,6 +853,7 @@ impl Player {
             looping: false,
             metadata: None,
             probing: None,
+            probe_started_at: None,
             pending_error: None,
             decoder: None,
             audio: None,
@@ -852,6 +880,7 @@ impl Player {
             let _ = tx.send(probe(&source));
         });
         player.probing = Some(rx);
+        player.probe_started_at = Some(Instant::now());
         Some(player)
     }
 
@@ -1182,6 +1211,17 @@ impl Player {
         self.poll_audio_pending();
         if !self.ready {
             if self.metadata.is_none() {
+                // A wedged ffprobe (observed under WSL when spawned from a busy multi-threaded
+                // host) must not hang the player forever: report an error after a generous timeout.
+                const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+                if self.probe_started_at.is_some_and(|start| start.elapsed() > PROBE_TIMEOUT) {
+                    self.probing = None;
+                    self.probe_started_at = None;
+                    self.failed = true;
+                    eprintln!("[gpuijs] media probe timed out for {}", self.src);
+                    events.push(json!({ "event": "error" }));
+                    return false;
+                }
                 let result = match self.probing.as_ref() {
                     Some(probing) => probing.try_recv(),
                     None => {
@@ -1193,6 +1233,7 @@ impl Player {
                 match result {
                     Ok(Ok(metadata)) => {
                         self.probing = None;
+                        self.probe_started_at = None;
                         let supported = if self.video {
                             metadata.has_video
                         } else {
@@ -1216,6 +1257,7 @@ impl Player {
                     }
                     Ok(Err(error)) => {
                         self.probing = None;
+                        self.probe_started_at = None;
                         self.failed = true;
                         eprintln!("[gpuijs] media probe failed for {}: {error:#}", self.src);
                         events.push(json!({ "event": "error" }));
@@ -1224,6 +1266,7 @@ impl Player {
                     Err(TryRecvError::Empty) => return true,
                     Err(TryRecvError::Disconnected) => {
                         self.probing = None;
+                        self.probe_started_at = None;
                         self.failed = true;
                         events.push(json!({ "event": "error" }));
                         return false;
@@ -1360,7 +1403,7 @@ mod tests {
         Some(path)
     }
 
-    fn test_audio() -> Option<std::path::PathBuf> {
+    fn test_audio_duration(duration: f64) -> Option<std::path::PathBuf> {
         if !ffmpeg_available() {
             eprintln!("skipping FFmpeg audio test: ffmpeg/ffprobe are unavailable");
             return None;
@@ -1374,12 +1417,16 @@ mod tests {
             .arg("-f")
             .arg("lavfi")
             .arg("-i")
-            .arg("sine=frequency=440:sample_rate=8000:duration=1")
+            .arg(format!("sine=frequency=440:sample_rate=8000:duration={duration}"))
             .arg(&path)
             .status()
             .unwrap();
         assert!(status.success());
         Some(path)
+    }
+
+    fn test_audio() -> Option<std::path::PathBuf> {
+        test_audio_duration(1.0)
     }
 
     fn test_shorter_video_longer_audio() -> Option<std::path::PathBuf> {
@@ -1743,6 +1790,47 @@ mod tests {
         assert!(!player.playing());
         player.seek(0.2);
         assert!((player.current_time() - 0.2).abs() < 0.05);
+        drop(player);
+        remove_test_file(&path);
+    }
+
+    #[test]
+    fn ffmpeg_audio_player_reports_end() {
+        let _audio_guard = audio_test_guard();
+        let Some(path) = test_audio_duration(0.15) else { return };
+        let mut player = Player::open(path.to_str().unwrap(), false).unwrap();
+        let mut events = Vec::new();
+        for _ in 0..100 {
+            player.poll(&mut events);
+            if player.ready || player.failed {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.ready, "{events:?}");
+        // Detached media is committed before `play()`, so the host may already have an
+        // output sink by then. Wait for that state: ending must follow real output progress,
+        // not only the wall-clock fallback used while construction is still pending.
+        for _ in 0..200 {
+            player.poll(&mut events);
+            if player.audio.is_some() || player.audio_unavailable {
+                break;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(player.audio.is_some() || player.audio_unavailable);
+        player.play();
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(3200)
+            && !events.iter().any(|event| event["event"] == "ended")
+        {
+            player.poll(&mut events);
+            thread::sleep(Duration::from_millis(15));
+        }
+        assert!(
+            events.iter().any(|event| event["event"] == "ended"),
+            "audio-only playback never ended: {events:?}"
+        );
         drop(player);
         remove_test_file(&path);
     }
