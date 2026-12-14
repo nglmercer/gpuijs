@@ -42,6 +42,7 @@ pub struct Player {
     pending_error: Option<String>,
     decoder: Option<Decoder>,
     audio: Option<AudioSink>,
+    audio_pending: Option<Receiver<Result<AudioSink>>>,
     /// Set after output-device or audio-decoder startup fails, so seeks do not
     /// keep spawning failing decoder processes.
     audio_unavailable: bool,
@@ -734,6 +735,7 @@ impl Player {
             pending_error: None,
             decoder: None,
             audio: None,
+            audio_pending: None,
             audio_unavailable: false,
             video,
             started: None,
@@ -778,19 +780,17 @@ impl Player {
             self.awaiting_frame = false;
         }
         if metadata.has_audio && !self.audio_unavailable {
-            if self.audio.is_none() {
-                match AudioSink::new(self.volume, self.muted) {
-                    Ok(audio) => self.audio = Some(audio),
-                    Err(error) => {
-                        // A machine with no sound device can still use the visual media API.
-                        // Keep playback alive but do not repeatedly retry the device.
-                        eprintln!(
-                            "[gpuijs] audio output unavailable for {}: {error:#}",
-                            self.src
-                        );
-                        self.audio_unavailable = true;
-                    }
-                }
+            if self.audio.is_none() && self.audio_pending.is_none() {
+                // Opening the platform default device can wait on an unresponsive audio
+                // server. Do that off the UI thread; playback continues silently until the
+                // device either becomes available or is ruled out.
+                let (tx, rx) = mpsc::channel();
+                let volume = self.volume;
+                let muted = self.muted;
+                thread::spawn(move || {
+                    let _ = tx.send(AudioSink::new(volume, muted));
+                });
+                self.audio_pending = Some(rx);
             }
             if let Some(audio) = &mut self.audio {
                 match audio.restart(&self.src, start, self.rate, metadata.audio_start) {
@@ -806,6 +806,54 @@ impl Player {
                     }
                 }
             }
+        }
+    }
+
+    fn poll_audio_pending(&mut self) {
+        let Some(pending) = self.audio_pending.as_ref() else {
+            return;
+        };
+        let result = pending.try_recv();
+        if matches!(result, Err(TryRecvError::Empty)) {
+            return;
+        }
+        self.audio_pending = None;
+        match result {
+            Ok(Ok(mut audio)) => {
+                let start = self.raw_time().max(0.0);
+                let audio_start = self
+                    .metadata
+                    .as_ref()
+                    .map_or(0.0, |metadata| metadata.audio_start);
+                match audio.restart(&self.src, start, self.rate, audio_start) {
+                    Ok(()) => {
+                        if self.playing {
+                            audio.play();
+                        }
+                        self.audio = Some(audio);
+                    }
+                    Err(error) => {
+                        eprintln!(
+                            "[gpuijs] audio decoding unavailable for {}: {error:#}",
+                            self.src
+                        );
+                        self.audio_unavailable = true;
+                    }
+                }
+            }
+            Ok(Err(error)) => {
+                // A machine with no sound device can still use the visual media API.
+                // Keep playback alive but do not repeatedly retry the device.
+                eprintln!(
+                    "[gpuijs] audio output unavailable for {}: {error:#}",
+                    self.src
+                );
+                self.audio_unavailable = true;
+            }
+            Err(TryRecvError::Disconnected) => {
+                self.audio_unavailable = true;
+            }
+            Err(TryRecvError::Empty) => {}
         }
     }
 
@@ -1014,6 +1062,7 @@ impl Player {
             events.push(json!({ "event": "error" }));
             return false;
         }
+        self.poll_audio_pending();
         if !self.ready {
             if self.metadata.is_none() {
                 let result = match self.probing.as_ref() {
