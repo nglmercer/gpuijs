@@ -192,6 +192,24 @@ function solidJsx() {
   };
 }
 
+function copyNativeAddons(resources) {
+  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
+  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  // Skia's addon loads ICU data from its own directory at runtime. Bun copies the .node asset
+  // into .gpuijs but does not treat that sibling data file as a bundle input, so carry it from
+  // the original addon package into the packaged Resources directory too.
+  const addonInputs = Object.keys(result.metafile?.inputs ?? {}).filter((input) => input.endsWith(".node"));
+  const icuData = new Set();
+  for (const input of addonInputs) {
+    const source = path.isAbsolute(input) ? input : [process.cwd(), root].map((base) => path.resolve(base, input)).find(existsSync);
+    if (!source) continue;
+    const data = path.join(path.dirname(source), "icudtl.dat");
+    if (existsSync(data)) icuData.add(data);
+  }
+  for (const data of icuData) cpSync(data, path.join(resources, path.basename(data)));
+  return addons;
+}
+
 // 3. `build`: <Name>.app with the release host as its executable and, in Resources, the bundle
 // compiled into a standalone Bun executable, the CSS, public/ and what the host reads at launch
 // (gpuijs.json; see `packaged` in src/main.rs). Name, id and version come from package.json:
@@ -243,8 +261,7 @@ async function packageWindowsApp() {
   mkdirSync(resources, { recursive: true });
   cpSync(host, path.join(app, "bin", `${name}.exe`));
   run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app.exe")]);
-  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
-  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  copyNativeAddons(resources);
   if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
   if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
   await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
@@ -290,8 +307,7 @@ async function packageLinuxApp() {
   cpSync(host, path.join(app, "bin", name));
   run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) ship beside the sidecar, as on macOS.
-  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
-  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  copyNativeAddons(resources);
   if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
   if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
   await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
@@ -427,8 +443,7 @@ async function packageMacApp() {
   run([process.execPath, "build", "--compile", path.join(out, "app.js"), "--outfile", path.join(resources, "app")]);
   // Native addons the bundle loads (Skia, for <canvas>) aren't embedded by this second compile: they
   // ship beside it, and js/src/env/media.ts finds Skia's there.
-  const addons = result.outputs.filter((o) => o.path.endsWith(".node")).map((o) => path.join(resources, path.basename(o.path)));
-  for (const addon of addons) cpSync(path.join(out, path.basename(addon)), addon);
+  const addons = copyNativeAddons(resources);
   if (env.GPUIJS_CSS) cpSync(env.GPUIJS_CSS, path.join(resources, "app.css"));
   if (existsSync(env.GPUIJS_PUBLIC)) cpSync(env.GPUIJS_PUBLIC, path.join(resources, "public"), { recursive: true });
   await Bun.write(path.join(resources, "gpuijs.json"), JSON.stringify({ name, id }));
