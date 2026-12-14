@@ -838,6 +838,11 @@ impl Player {
         self.audio_pending = None;
         match result {
             Ok(Ok(mut audio)) => {
+                // Device construction captured the initial volume and mute state in the
+                // worker. Apply the player's current state before attaching the sink so
+                // changes made while construction was pending are not lost.
+                audio.set_volume(self.volume);
+                audio.set_muted(self.muted);
                 let start = self.raw_time().max(0.0);
                 let audio_start = self
                     .metadata
