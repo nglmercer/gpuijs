@@ -1071,6 +1071,13 @@ impl Player {
         self.decoders_released = true;
     }
 
+    /// The element is back in the document: decoders may run again, so a paused seek decodes
+    /// its frame and play() restarts playback. Nothing spawns here — a paused element keeps
+    /// its frame and position until then.
+    pub fn reattach(&mut self) {
+        self.decoders_released = false;
+    }
+
     pub fn seek(&mut self, seconds: f64) {
         if self.failed {
             return;
@@ -1905,6 +1912,9 @@ mod tests {
         }
         assert!(player.decoder.is_none(), "a seek while detached spawns no decoder");
         assert!(player.audio.is_none(), "a seek while detached spawns no audio sink");
+        // Re-attachment allows decoders again: a paused seek then decodes its frame.
+        player.reattach();
+        player.seek(0.5);
         // Replaying restarts decoding at the paused position rather than from zero.
         let position = player.position;
         player.play();

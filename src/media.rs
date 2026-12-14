@@ -152,6 +152,10 @@ impl Player {
         self.pause();
     }
 
+    /// The element is back in the document. AVFoundation never stopped managing its player,
+    /// so there is nothing to restore.
+    pub fn reattach(&mut self) {}
+
     pub fn seek(&mut self, seconds: f64) {
         unsafe {
             let at = CMTimeMakeWithSeconds(seconds.max(0.0), 600);

@@ -28,6 +28,12 @@ impl Root {
                 }
             }
             if let Some(player) = slot {
+                // Back in the document, decoders may run again: a paused seek must decode
+                // its frame, and play() restarts playback. Still detached, the release
+                // from an earlier removal stands.
+                if super::messages::tree_connected(tree, id) {
+                    player.reattach();
+                }
                 player.looping = node.props.attrs.contains_key("loop");
                 player.set_muted(node.props.attrs.contains_key("muted"));
             }
