@@ -861,6 +861,9 @@ impl Player {
             return;
         };
         if self.video && metadata.has_video {
+            if start < metadata.video_start {
+                self.frame = None;
+            }
             match Decoder::spawn(&self.src, start, &metadata) {
                 Ok(decoder) => {
                     self.decoder = Some(decoder);
@@ -1966,6 +1969,11 @@ mod tests {
         assert!(
             player.frame.is_some(),
             "video did not appear after its authored start"
+        );
+        player.seek(0.0);
+        assert!(
+            player.frame.is_none(),
+            "seeking back into the authored lead-in kept a stale frame"
         );
         drop(player);
         remove_test_file(&path);
