@@ -54,9 +54,9 @@ jobs:
       - run: bun run typecheck && bun test src --timeout 15000
         working-directory: js
       - run: cargo build --locked --release --bin gpuijs
-      - name: Pack Windows npm host, install it and build a Vue app
+      - name: Pack Windows npm host and verify a portable Vue app
         shell: pwsh
-        run: ./scripts/pack-windows.ps1
+        run: ./scripts/pack-windows.ps1 -VerifyPortable
       - uses: actions/upload-artifact@v4
         with:
           name: win32-x64
@@ -74,6 +74,39 @@ jobs:
           name: win32-arm64
           path: target/windows-pack/gpuijs-win32-arm64-*.tgz
           if-no-files-found: error
+
+  windows-arm64:
+    runs-on: windows-11-arm
+    timeout-minutes: 65
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_BUILD_TARGET: aarch64-pc-windows-msvc
+      GPUIJS_COMPAT_TIMEOUT_MS: "240000"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v1.4.3/bun-windows-aarch64.zip
+      - run: rustup target add aarch64-pc-windows-msvc
+      - run: bun install --frozen-lockfile
+      - name: Locate the Windows SDK shader compiler
+        shell: pwsh
+        run: |
+          $fxc = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/arm64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$fxc) {
+            $fxc = Get-ChildItem "${env:ProgramFiles(x86)}/Windows Kits/10/bin/*/x64/fxc.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          }
+          if (!$fxc) { throw 'fxc.exe missing' }
+          "GPUI_FXC_PATH=$($fxc.FullName)" >> $env:GITHUB_ENV
+      - run: cargo test --locked --release
+      - run: cargo build --locked --release --bin gpuijs
+      - name: Run the native compatibility lab
+        env:
+          GPUIJS_HOST: ${{ github.workspace }}/target/aarch64-pc-windows-msvc/release/gpuijs.exe
+        run: bun tools/run-compatibility.ts
+      - name: Install the ARM64 tarballs and verify a portable Vue app
+        shell: pwsh
+        run: ./scripts/pack-windows.ps1 -Arch arm64 -VerifyPortable
 
   linux:
     strategy:

@@ -60,7 +60,7 @@ cargo build --locked --release --bin gpuijs
 ./scripts/pack-windows.ps1
 ```
 
-The Windows CI job runs these checks for x64 and also cross-builds and packs the ARM64 host artifact. The script packs both npm tarballs into `target/windows-pack`, installs a Vue app in a temporary directory using the local tarballs and checks the packaged host against the compiled executable. It prints the app directory. The Windows platform tarballs are the release artifacts. Publish them at the version named in the core optional dependencies before releasing core.
+The Windows x64 CI job also cross-builds and packs the ARM64 host artifact. The packer writes the npm tarballs to `target/windows-pack`. When Bun matches the target architecture, it installs the tarballs in a temporary Vue app, builds the portable app, checks the bundled executables, and prints the app directory. With `-VerifyPortable`, it launches the app and checks text input, a button click, and native frame capture. The Windows platform tarballs are the release artifacts. Publish them at the version named in the core optional dependencies before releasing core.
 
 For the ARM64 host package, initialize the x64-to-ARM64 MSVC environment, put LLVM `clang` first on `PATH`, build the target, then run the packer in ARM64 mode:
 
@@ -69,7 +69,13 @@ For the ARM64 host package, initialize the x64-to-ARM64 MSVC environment, put LL
 ./scripts/pack-windows.ps1 -Arch arm64
 ```
 
-ARM64 mode verifies the package metadata and PE machine type and packs the host tarball. It intentionally skips portable-app runtime validation on an x64 machine because Windows x64 cannot execute the ARM64 host.
+On Windows ARM64 with native ARM64 Bun, the Windows SDK and MSVC ARM64 tools, build for the ARM64 target and run the portable-app check. CI runs these commands and the native compatibility lab on a Windows ARM64 runner.
+
+```powershell
+bun install --frozen-lockfile
+cargo build --locked --release --target aarch64-pc-windows-msvc --bin gpuijs
+./scripts/pack-windows.ps1 -Arch arm64 -VerifyPortable
+```
 
 In an interactive Windows desktop, change into the printed directory and run both launch paths, closing the first window before starting the second.
 
