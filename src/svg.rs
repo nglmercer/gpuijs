@@ -233,6 +233,82 @@ pub fn expand_overflow(inner: &str, (w, h): (f32, f32), k: f32) -> Option<Overfl
     })
 }
 
+/// The crop rect one layer's markup declares in its root `viewBox`, in CSS px: `None` when the
+/// root is the uncropped generated form, since those layers paint the whole element viewport.
+/// Compositing reads this back out of the markup rather than threading a parallel structure
+/// through the raster cache, so the cache key (the markup) carries everything the layer needs.
+pub fn layer_crop(markup: &str, (w, h): (f32, f32)) -> Option<(f32, f32, f32, f32)> {
+    let at = markup.find("viewBox=\"")? + "viewBox=\"".len();
+    let end = markup[at..].find('"')? + at;
+    let mut numbers = markup[at..end]
+        .split(' ')
+        .filter_map(|part| part.parse::<f32>().ok());
+    let (x, y, cw, ch) = (
+        numbers.next()?,
+        numbers.next()?,
+        numbers.next()?,
+        numbers.next()?,
+    );
+    ((x, y, cw, ch) != (0.0, 0.0, w, h)).then_some((x, y, cw, ch))
+}
+
+/// Rewrite one layer's markup so its viewport covers only what the layer actually paints,
+/// when that is meaningfully smaller than the element's whole `w`×`h` box. Every raster layer
+/// is otherwise a full-viewport texture, so an SVG split into per-child layers multiplies its
+/// GPU memory by the layer count and re-rasterizes the whole canvas for a one-path change.
+///
+/// The crop is exact by construction: the generated root viewport maps one user unit to one
+/// CSS px, so narrowing the `viewBox` and the device size by the same factor keeps the scale.
+/// Layers whose root carries the element's own `viewBox` (user units then scale differently)
+/// and layers covering most of the box anyway stay full-size.
+pub fn crop_layer_markup(inner: &str, (w, h): (f32, f32), k: f32) -> Option<String> {
+    let generated = format!(r#"viewBox="0 0 {w} {h}""#);
+    if !inner.contains(&generated) {
+        return None;
+    }
+    let mut options = usvg::Options::default();
+    if inner.contains("<text") {
+        options.fontdb = font_db();
+    }
+    let tree = usvg::Tree::from_str(inner, &options).ok()?;
+    if !tree.root().has_children() {
+        return None;
+    }
+    let bbox = tree.root().abs_layer_bounding_box();
+    // usvg measures in the viewport's own units — device px here, since the generated root
+    // width/height are device px — so scale back to CSS px first. Strokes and filter regions
+    // reach past the geometry, and antialiasing one device px further; content outside the
+    // element box is clipped either way, so intersect there.
+    let pad = 1.0;
+    let x0 = ((bbox.x() / k).floor() - pad).max(0.0);
+    let y0 = ((bbox.y() / k).floor() - pad).max(0.0);
+    let x1 = ((bbox.right() / k).ceil() + pad).min(w);
+    let y1 = ((bbox.bottom() / k).ceil() + pad).min(h);
+    let (cw, ch) = (x1 - x0, y1 - y0);
+    if !cw.is_finite() || !ch.is_finite() || cw <= 0.0 || ch <= 0.0 {
+        return None;
+    }
+    if cw * ch >= w * h * 0.9 {
+        return None;
+    }
+    let cropped = inner
+        .replacen(
+            &format!(r#"width="{}""#, w * k),
+            &format!(r#"width="{}""#, cw * k),
+            1,
+        )
+        .replacen(
+            &format!(r#"height="{}""#, h * k),
+            &format!(r#"height="{}""#, ch * k),
+            1,
+        )
+        .replacen(&generated, &format!(r#"viewBox="{x0} {y0} {cw} {ch}""#), 1);
+    if cropped.len() == inner.len() && cropped == inner {
+        return None;
+    }
+    Some(cropped)
+}
+
 /// A big `<svg>`'s markup in pieces, for drawing it in stacked layers that are cached apart: a
 /// change to one part (a chart's hover highlight) redraws that layer alone.
 pub struct Parts {
@@ -912,4 +988,44 @@ mod tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" stroke="none" viewBox="0 0 24 24"><path d="M1 1L2 2" fill="rgba(0,0,255,1)" opacity="0.5"></path></svg>"#
         );
     }
+
+    /// A layer whose content sits in one corner crops down to it: the rewritten root carries
+    /// the content bounds, and `layer_crop` reads them back for compositing.
+    #[test]
+    fn crop_shrinks_layers_to_their_content() {
+        // One small rect in a big viewport, in the generated root form.
+        let markup = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect x="100" y="50" width="20" height="10" fill="red"/></svg>"#
+        );
+        let cropped = crop_layer_markup(&markup, (800.0, 600.0), 1.0).expect("small content crops");
+        assert!(cropped.contains(r#"viewBox="99 49 22 12""#), "{cropped}");
+        assert!(cropped.contains(r#"width="22""#), "{cropped}");
+        assert!(cropped.contains(r#"height="12""#), "{cropped}");
+        assert_eq!(layer_crop(&cropped, (800.0, 600.0)), Some((99.0, 49.0, 22.0, 12.0)));
+        assert_eq!(layer_crop(&markup, (800.0, 600.0)), None);
+    }
+
+    /// Content filling most of the viewport, content in an element with its own viewBox, and
+    /// empty layers keep the full-size raster.
+    #[test]
+    fn crop_leaves_full_or_foreign_viewports_alone() {
+        let big = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"><rect x="0" y="0" width="800" height="600" fill="red"/></svg>"#;
+        assert!(crop_layer_markup(big, (800.0, 600.0), 1.0).is_none());
+        let foreign = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 10 10"><rect x="1" y="1" width="1" height="1" fill="red"/></svg>"#;
+        assert!(crop_layer_markup(foreign, (800.0, 600.0), 1.0).is_none());
+        let empty = r#"<svg xmlns="http://www.w3.org/2000/svg" width="800" height="600" viewBox="0 0 800 600"></svg>"#;
+        assert!(crop_layer_markup(empty, (800.0, 600.0), 1.0).is_none());
+    }
+
+    /// At 2x device scale the usvg bounds arrive in device px: the crop still lands on the
+    /// same CSS-px region, and the device size scales with it.
+    #[test]
+    fn crop_scales_device_bounds_back_to_css() {
+        let markup = r#"<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1200" viewBox="0 0 800 600"><rect x="100" y="50" width="20" height="10" fill="red"/></svg>"#;
+        let cropped = crop_layer_markup(markup, (800.0, 600.0), 2.0).expect("small content crops");
+        assert!(cropped.contains(r#"viewBox="99 49 22 12""#), "{cropped}");
+        assert!(cropped.contains(r#"width="44""#), "{cropped}");
+        assert!(cropped.contains(r#"height="24""#), "{cropped}");
+    }
+
 }
