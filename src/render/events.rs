@@ -606,11 +606,18 @@ impl Root {
                             });
                             let target = focus.or(keep);
                             root.blur_inputs(target, cx);
+                            // Report only the net change and let JavaScript pair blur and focus
+                            // itself: dispatched there, the two events carry each other as their
+                            // `relatedTarget`, as a browser's do. A focus report for the new
+                            // element blurs the previous one implicitly; a blur report only goes
+                            // out when focus drops to the document altogether.
                             if root.js_focused != target
                                 && let Some(id) = root.js_focused.take()
                             {
                                 root.set_state(id, |s| s.focused = false, cx);
-                                root.bridge.event(id, "blur", json!({}));
+                                if target.is_none() {
+                                    root.bridge.event(id, "blur", json!({}));
+                                }
                             }
                             if let Some(id) = target.filter(|&id| root.js_focused != Some(id)) {
                                 root.js_focused = Some(id);

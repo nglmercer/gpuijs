@@ -71,8 +71,8 @@ const describeFocused = () => {
   const el = document.activeElement
   return el ? el.tagName + (el.placeholder ? "/" + el.placeholder : "") : "none"
 }
-document.addEventListener("focusin", () => report("focusin " + describeFocused()))
-document.addEventListener("focusout", () => report("focusout to " + describeFocused()))
+document.addEventListener("focusin", (event) => report("focusin " + describeFocused() + (event.relatedTarget ? " (related " + event.relatedTarget.tagName + ")" : "")))
+document.addEventListener("focusout", (event) => report("focusout to " + describeFocused() + (event.relatedTarget ? " (related " + event.relatedTarget.tagName + ")" : "")))
 function enterInInput() {
   report("enter in input, activeElement " + describeFocused())
 }
