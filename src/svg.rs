@@ -275,7 +275,7 @@ pub fn parts(
     let effects = ["opacity", "filter", "mask", "clip-path"];
     if node.props.attrs.keys().any(|k| effects.contains(&k.as_str()))
         || paints_of(id).is_some_and(|p| p.hidden || p.opacity.is_some_and(|o| o < 1.0))
-        || subtree_has_use(tree, id)
+        || subtree_cross_references(tree, id)
     {
         return None;
     }
@@ -302,7 +302,12 @@ fn transparent_group(tree: &Tree, id: u64, paints_of: &dyn Fn(u64) -> Option<Pai
     if node.tag != "g" || node.children.is_empty() {
         return false;
     }
-    let effects = ["opacity", "filter", "mask", "clip-path"];
+    // An id makes the group referenceable: flattened layers repeat the wrapper tag but each
+    // rasterizes only its own child, so `url(#id)` or `feImage` would read a fragment.
+    if node.props.attrs.contains_key("id") {
+        return false;
+    }
+    let effects = ["opacity", "filter", "mask", "clip-path", "mix-blend-mode"];
     if node.props.attrs.keys().any(|k| effects.contains(&k.as_str())) {
         return false;
     }
@@ -351,9 +356,12 @@ fn expand_child(
     out.push((child, wrapped, defs));
 }
 
-fn subtree_has_use(tree: &Tree, id: u64) -> bool {
+/// `<use>`, `<textPath>` and `feImage` reach across elements by id; layers rasterize in
+/// isolation, so a drawing using any of them must stay one raster or the reference breaks.
+fn subtree_cross_references(tree: &Tree, id: u64) -> bool {
     let node = tree.get(id);
-    node.tag == "use" || node.children.iter().any(|&c| subtree_has_use(tree, c))
+    matches!(node.tag.as_str(), "use" | "textpath" | "feimage")
+        || node.children.iter().any(|&c| subtree_cross_references(tree, c))
 }
 
 /// The definitions at or under `id`, whole.
@@ -722,6 +730,72 @@ mod tests {
             parts.children[2].1,
             r#"<g opacity="0.5"><path d="M2 2"></path><path d="M3 3"></path></g>"#
         );
+    }
+
+    #[test]
+    fn referenced_and_blending_groups_stay_whole() {
+        let mut tree = Tree::default();
+        let el = |id, tag: &str, attrs: &[(&str, &str)]| {
+            let attrs = attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Op::El(id, tag.into(), Props { attrs, ..Default::default() })
+        };
+        for op in [
+            el(2, "svg", &[]),
+            // Named groups are referenceable: flattening would repeat the wrapper per child
+            // but rasterize only one piece, so `url(#wires)` would read a fragment.
+            el(3, "g", &[("id", "wires")]),
+            el(4, "path", &[("d", "M0 0")]),
+            el(5, "path", &[("d", "M1 1")]),
+            // A blend-mode group composites its children into one another first.
+            el(6, "g", &[("mix-blend-mode", "multiply")]),
+            el(7, "path", &[("d", "M2 2")]),
+            el(8, "path", &[("d", "M3 3")]),
+            Op::Append(BODY, 2),
+            Op::Append(2, 3),
+            Op::Append(3, 4),
+            Op::Append(3, 5),
+            Op::Append(2, 6),
+            Op::Append(6, 7),
+            Op::Append(6, 8),
+        ] {
+            tree.apply(op);
+        }
+        let plain = |_| None;
+        let parts = parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).unwrap();
+        assert_eq!(parts.children.len(), 2);
+        assert_eq!(
+            parts.children[0].1,
+            r#"<g id="wires"><path d="M0 0"></path><path d="M1 1"></path></g>"#
+        );
+        assert_eq!(
+            parts.children[1].1,
+            r#"<g mix-blend-mode="multiply"><path d="M2 2"></path><path d="M3 3"></path></g>"#
+        );
+    }
+
+    #[test]
+    fn cross_referencing_svgs_do_not_layer() {
+        let mut tree = Tree::default();
+        let el = |id, tag: &str, attrs: &[(&str, &str)]| {
+            let attrs = attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Op::El(id, tag.into(), Props { attrs, ..Default::default() })
+        };
+        for op in [
+            el(2, "svg", &[]),
+            // A text label following a path in another branch: layers rasterize alone and
+            // could not resolve the reference, so the drawing stays one piece.
+            el(3, "path", &[("id", "guide"), ("d", "M0 0")]),
+            el(4, "text", &[]),
+            el(5, "textpath", &[("href", "#guide")]),
+            Op::Append(BODY, 2),
+            Op::Append(2, 3),
+            Op::Append(2, 4),
+            Op::Append(4, 5),
+        ] {
+            tree.apply(op);
+        }
+        let plain = |_| None;
+        assert!(parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).is_none());
     }
 
     #[test]
