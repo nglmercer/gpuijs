@@ -132,6 +132,26 @@ test("play() stays pending until playback starts and rejects on a terminal error
   expect(events).toEqual(["play", "error"]);
 });
 
+test("removing the element interrupts a pending play() with an AbortError", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const audio = r.createElement("audio") as HostElement;
+  (audio as HostElement & { src: string }).src = "http://127.0.0.1/stall.wav";
+  (r.body as HostElement).appendChild(audio);
+  let settled = "";
+  let kind = "";
+  const played = audio.play!().then(
+    () => (settled = "resolved"),
+    (error) => {
+      settled = "rejected";
+      kind = (error as DOMException).name;
+    },
+  );
+  audio.remove();
+  await played;
+  expect([settled, kind]).toEqual(["rejected", "AbortError"]);
+});
+
 test("playing fires once playback genuinely starts, and again after a pause and resume", async () => {
   let audio!: HostElement;
   const events: string[] = [];

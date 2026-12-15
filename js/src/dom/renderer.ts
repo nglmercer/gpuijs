@@ -238,6 +238,13 @@ export function createRenderer(
     remove(parent, child) {
       // Detached, not freed: libraries attach removed nodes again (ApexCharts' measuring text).
       // shortcut: never freed in the host either; free them once something reports them garbage.
+      // Removal pauses media in the host; a play() still waiting for playback to start is
+      // interrupted by that pause whether or not the player had anything to pause yet.
+      for (const n of subtree(child)) {
+        for (const wait of n.media?.playWaits?.splice(0) ?? []) {
+          wait.reject(new DOMException("The play() request was interrupted by removing the element", "AbortError"));
+        }
+      }
       detach(child);
       child.parent = null;
       iframes?.tree(child);
