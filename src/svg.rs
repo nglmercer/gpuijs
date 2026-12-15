@@ -287,17 +287,68 @@ pub fn parts(
     };
     let mut open = String::new();
     write_open(tree, id, Some(&root), paints_of, &mut open)?;
-    let children = node
-        .children
-        .iter()
-        .map(|&child| {
-            let (mut markup, mut defs) = (String::new(), String::new());
-            write_node(tree, child, None, paints_of, &mut markup);
-            write_defs(tree, child, paints_of, &mut defs);
-            (child, markup, defs)
-        })
-        .collect();
+    let mut children = Vec::new();
+    for &child in &node.children {
+        expand_child(tree, child, paints_of, &[], &mut children);
+    }
     Some(Parts { open, children })
+}
+
+/// A `<g>` whose own markup only wraps its children: splitting them into separate layers is
+/// exact, because each layer repeats the wrapper. Effect attributes or compositing paints make
+/// the wrapper meaningful, so it stays one piece.
+fn transparent_group(tree: &Tree, id: u64, paints_of: &dyn Fn(u64) -> Option<Paints>) -> bool {
+    let node = tree.get(id);
+    if node.tag != "g" || node.children.is_empty() {
+        return false;
+    }
+    let effects = ["opacity", "filter", "mask", "clip-path"];
+    if node.props.attrs.keys().any(|k| effects.contains(&k.as_str())) {
+        return false;
+    }
+    !paints_of(id).is_some_and(|p| p.opacity.is_some())
+}
+
+/// Writes `child` as one layer entry, or each of its descendents when it is a transparent
+/// group, keeping the group's own tags wrapped around every piece so transforms and inherited
+/// presentation attributes still apply. `wrappers` holds the open/close tags of the groups
+/// already entered, outermost first.
+fn expand_child(
+    tree: &Tree,
+    child: u64,
+    paints_of: &dyn Fn(u64) -> Option<Paints>,
+    wrappers: &[String],
+    out: &mut Vec<(u64, String, String)>,
+) {
+    if transparent_group(tree, child, paints_of) {
+        let mut open = String::new();
+        let Some(tag) = write_open(tree, child, None, paints_of, &mut open) else {
+            return;
+        };
+        let mut next = wrappers.to_vec();
+        next.push(open);
+        next.push(format!("</{tag}>"));
+        for &grandchild in &tree.get(child).children {
+            expand_child(tree, grandchild, paints_of, &next, out);
+        }
+        return;
+    }
+    let (mut markup, mut defs) = (String::new(), String::new());
+    write_node(tree, child, None, paints_of, &mut markup);
+    write_defs(tree, child, paints_of, &mut defs);
+    if markup.is_empty() {
+        return;
+    }
+    let mut wrapped = String::new();
+    let closes = wrappers.len() / 2;
+    for i in 0..closes {
+        wrapped.push_str(&wrappers[i * 2]);
+    }
+    wrapped.push_str(&markup);
+    for i in (0..closes).rev() {
+        wrapped.push_str(&wrappers[i * 2 + 1]);
+    }
+    out.push((child, wrapped, defs));
 }
 
 fn subtree_has_use(tree: &Tree, id: u64) -> bool {
@@ -602,23 +653,75 @@ mod tests {
         }
         let plain = |_| None;
         let parts = parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).unwrap();
-        assert_eq!(parts.children.len(), 2);
+        // The bare `<g>` is transparent, so its children flatten into their own layers, each
+        // wrapped in the group's tags.
+        assert_eq!(parts.children.len(), 3);
         let open = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 10 10">"#;
         assert_eq!(
-            parts.layer(1..2),
+            parts.layer(2..3),
             format!(
                 r#"{open}<defs><clipPath id="c"><rect width="5"></rect></clipPath></defs><path clip-path="url(#c)" d="M1 1"></path></svg>"#
             )
         );
-        // The whole drawing in one layer is the plain markup, plus an empty <defs>.
+        // The flattened pieces each carry the group wrapper, so one layer over everything draws
+        // the same shapes as the plain markup, with the group repeated per child.
         assert_eq!(
-            parts.layer(0..2).replace("<defs></defs>", ""),
-            markup(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None)
+            parts.layer(0..3).replace("<defs></defs>", ""),
+            format!(
+                r#"{open}<g><clipPath id="c"><rect width="5"></rect></clipPath></g><g><path d="M0 0"></path></g><path clip-path="url(#c)" d="M1 1"></path></svg>"#
+            )
         );
         // `<use>` can draw another part: one image.
         tree.apply(el(8, "use", &[("href", "#c")]));
         tree.apply(Op::Append(2, 8));
         assert!(super::parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).is_none());
+    }
+
+    #[test]
+    fn transparent_groups_flatten_but_effect_groups_stay_whole() {
+        let mut tree = Tree::default();
+        let el = |id, tag: &str, attrs: &[(&str, &str)]| {
+            let attrs = attrs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+            Op::El(id, tag.into(), Props { attrs, ..Default::default() })
+        };
+        for op in [
+            el(2, "svg", &[]),
+            // A pan/zoom wrapper like a graph editor's: transparent, flattened per child.
+            el(3, "g", &[("transform", "translate(5 6) scale(2)")]),
+            el(4, "path", &[("d", "M0 0")]),
+            el(5, "path", &[("d", "M1 1")]),
+            // An opacity group compositing its children together: one piece.
+            el(6, "g", &[("opacity", "0.5")]),
+            el(7, "path", &[("d", "M2 2")]),
+            el(8, "path", &[("d", "M3 3")]),
+            Op::Append(BODY, 2),
+            Op::Append(2, 3),
+            Op::Append(3, 4),
+            Op::Append(3, 5),
+            Op::Append(2, 6),
+            Op::Append(6, 7),
+            Op::Append(6, 8),
+        ] {
+            tree.apply(op);
+        }
+        let plain = |_| None;
+        let parts = parts(&tree, 2, &plain, ((20.0, 20.0), (10.0, 10.0)), None).unwrap();
+        assert_eq!(parts.children.len(), 3);
+        // The transform wrapper repeats around each flattened child, so pan and zoom apply.
+        assert_eq!(
+            parts.children[0].1,
+            r#"<g transform="translate(5 6) scale(2)"><path d="M0 0"></path></g>"#
+        );
+        assert_eq!(
+            parts.children[1].1,
+            r#"<g transform="translate(5 6) scale(2)"><path d="M1 1"></path></g>"#
+        );
+        // The opacity group stays whole: its children composite into one another before the
+        // group opacity applies, which split layers could not reproduce.
+        assert_eq!(
+            parts.children[2].1,
+            r#"<g opacity="0.5"><path d="M2 2"></path><path d="M3 3"></path></g>"#
+        );
     }
 
     #[test]
