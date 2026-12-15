@@ -586,24 +586,43 @@ impl Root {
                             }
                         });
                     }
-                    // A press that gets here missed every input: blur, as a browser does.
+                    // A press that gets here missed every input. As a browser does, it focuses
+                    // the nearest focusable element it landed on (a button, a link, a tabindex
+                    // box) and blurs what had focus; off anything focusable, focus drops to the
+                    // document. Native fields blur through `window.blur()` either way, so the
+                    // keygrab leaves whichever input had it.
                     DispatchPhase::Bubble => {
                         if e.button != MouseButton::Left || pressed.editing.get() {
                             return;
                         }
                         window.blur();
                         let _ = this.update(cx, |root, cx| {
+                            let focus = pressed.down_target.get().and_then(|id| root.tree.click_focusable(id));
                             let keep = root.js_focused.filter(|&focused| {
                                 std::iter::successors(pressed.down_target.get(), |id| {
                                     root.tree.nodes.get(id).and_then(|node| node.parent)
                                 })
                                 .any(|id| id == focused)
                             });
-                            root.blur_inputs(keep, cx);
-                            if root.js_focused != keep
+                            let target = focus.or(keep);
+                            root.blur_inputs(target, cx);
+                            // Report only the net change and let JavaScript pair blur and focus
+                            // itself: dispatched there, the two events carry each other as their
+                            // `relatedTarget`, as a browser's do. A focus report for the new
+                            // element blurs the previous one implicitly; a blur report only goes
+                            // out when focus drops to the document altogether.
+                            if root.js_focused != target
                                 && let Some(id) = root.js_focused.take()
                             {
-                                root.bridge.event(id, "blur", json!({}));
+                                root.set_state(id, |s| s.focused = false, cx);
+                                if target.is_none() {
+                                    root.bridge.event(id, "blur", json!({}));
+                                }
+                            }
+                            if let Some(id) = target.filter(|&id| root.js_focused != Some(id)) {
+                                root.js_focused = Some(id);
+                                root.set_state(id, |s| s.focused = true, cx);
+                                root.bridge.event(id, "focus", json!({}));
                             }
                             // A press outside an open select's list dismisses it.
                             if !pressed.on_select.get() && root.open_select.take().is_some() {

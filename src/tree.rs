@@ -181,6 +181,26 @@ impl Tree {
 
     /// The live disabled state for form selectors and native controls. `None` means the node
     /// participates in neither `:disabled` nor `:enabled`.
+    /// The nearest element at or above `id` a press would focus in a browser: buttons,
+    /// links, form controls, summaries, audio/video with controls, and anything with a
+    /// `tabindex`. Presses on inputs are consumed before this is consulted.
+    pub fn click_focusable(&self, id: u64) -> Option<u64> {
+        std::iter::successors(Some(id), |id| self.nodes.get(id).and_then(|node| node.parent))
+            .find(|&id| {
+                let Some(node) = self.nodes.get(&id) else {
+                    return false;
+                };
+                let focusable_tag = match node.tag.as_str() {
+                    "button" | "input" | "select" | "textarea" | "summary" => true,
+                    "a" | "area" => node.props.attrs.contains_key("href"),
+                    "audio" | "video" => node.props.attrs.contains_key("controls"),
+                    _ => false,
+                };
+                let tabindex = node.props.attrs.contains_key("tabindex");
+                (focusable_tag || tabindex) && self.disabled_state(id) != Some(true)
+            })
+    }
+
     pub fn disabled_state(&self, id: u64) -> Option<bool> {
         let node = self.nodes.get(&id)?;
         match node.tag.as_str() {
@@ -479,6 +499,44 @@ mod tests {
             [41, 33, 34, 35, 36, 37, 38, 39, 32, 40, 42]
         );
         assert!(!t.nodes.contains_key(&2));
+    }
+
+    #[test]
+    fn click_focusable_walks_to_the_nearest_focusable() {
+        let mut t = Tree::default();
+        let mut attrs = Props::default();
+        attrs.attrs.insert("href".into(), "x".into());
+        let mut tab = Props::default();
+        tab.attrs.insert("tabindex".into(), "0".into());
+        let mut disabled = Props::default();
+        disabled.attrs.insert("disabled".into(), "".into());
+        for op in [
+            Op::El(2, "BUTTON".into(), Props::default()),
+            Op::El(3, "SPAN".into(), Props::default()),
+            Op::El(4, "A".into(), attrs),
+            Op::El(5, "DIV".into(), Props::default()),
+            Op::El(6, "DIV".into(), tab),
+            Op::El(7, "SPAN".into(), Props::default()),
+            Op::El(8, "BUTTON".into(), disabled),
+            Op::Append(BODY, 2),
+            Op::Append(2, 3),
+            Op::Append(BODY, 4),
+            Op::Append(BODY, 5),
+            Op::Append(5, 6),
+            Op::Append(6, 7),
+            Op::Append(BODY, 8),
+        ] {
+            t.apply(op);
+        }
+        t.settle();
+        // A press inside a button focuses the button; one on a link focuses the link.
+        assert_eq!(t.click_focusable(3), Some(2));
+        assert_eq!(t.click_focusable(4), Some(4));
+        // A span inside a tabindex box focuses the box, not the plain div above it.
+        assert_eq!(t.click_focusable(7), Some(6));
+        // Nothing focusable above a plain div, and disabled controls do not take focus.
+        assert_eq!(t.click_focusable(5), None);
+        assert_eq!(t.click_focusable(8), None);
     }
 
     #[test]

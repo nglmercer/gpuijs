@@ -67,6 +67,16 @@ async function registerProtocol() {
 }
 app.on("open-url", (_event, url) => { report("URL: " + url) })
 
+const describeFocused = () => {
+  const el = document.activeElement
+  return el ? el.tagName + (el.placeholder ? "/" + el.placeholder : "") : "none"
+}
+document.addEventListener("focusin", (event) => report("focusin " + describeFocused() + (event.relatedTarget ? " (related " + event.relatedTarget.tagName + ")" : "")))
+document.addEventListener("focusout", (event) => report("focusout to " + describeFocused() + (event.relatedTarget ? " (related " + event.relatedTarget.tagName + ")" : "")))
+function enterInInput() {
+  report("enter in input, activeElement " + describeFocused())
+}
+
 function shader(gl, type, source) {
   const compiled = gl.createShader(type)
   gl.shaderSource(compiled, source)
@@ -142,7 +152,7 @@ const popup = Menu.buildFromTemplate([{ label: "Reset", click: () => { clicks.va
 
 <template>
   <main>
-    <input v-model="input" placeholder="Type here" autofocus>
+    <input v-model="input" placeholder="Type here" autofocus @keydown.enter="enterInInput">
     <div class="dropzone" @dragover.prevent @drop="dropFiles">Drop files here<br>{{ dropped }}</div>
     <p>Echo: {{ input }}</p>
     <button :class="{ active: clicks % 2 }" @click="clicks++" @contextmenu.prevent="popup.popup()">
