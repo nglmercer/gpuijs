@@ -198,6 +198,17 @@ function AudioCard() {
       }, 300)
     }, 900)
   }
+  // The stalled-source probe of #109: play() must stay pending and `playing` must not
+  // fire while the source never answers; the terminal error rejects the promise.
+  const stallPlay = () => {
+    const a = new Audio("http://127.0.0.1:4175/stall.wav")
+    const start = Date.now()
+    const log2 = (event: string) => add(`stall ${Date.now() - start}ms ${event}`)
+    for (const name of ["play", "playing", "loadedmetadata", "error"]) {
+      a.addEventListener(name, () => log2(name))
+    }
+    a.play().then(() => log2("resolved"), () => log2("rejected"))
+  }
   // The remove-and-seek race: the pause report must not clobber the newer currentTime.
   const removeAndSeek = () => {
     const a = document.createElement("audio")
@@ -227,6 +238,7 @@ function AudioCard() {
         <button className="tone-play" onClick={() => tone.current!.play()}>tone.play()</button>
         <button className="tone-pause" onClick={() => tone.current!.pause()}>tone.pause()</button>
         <button className="tone-seek" onClick={() => (tone.current!.currentTime = 0.2)}>tone.currentTime = 0.2</button>
+        <button className="stall-play" onClick={stallPlay}>stalled source play()</button>
         <button className="remove-while-playing" onClick={removeWhilePlaying}>remove while playing</button>
         <button className="remove-and-seek" onClick={removeAndSeek}>remove and seek</button>
         <button className="remove-while-paused" onClick={removeWhilePaused}>remove while paused</button>
