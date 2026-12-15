@@ -33,6 +33,7 @@ pub mod prelude;
 /// gpuijs patch: opt-in frame timings (`GPUIJS_PROFILE`).
 pub mod profile;
 mod scene;
+pub(crate) mod scene_damage;
 mod shared_string;
 mod shared_uri;
 mod style;

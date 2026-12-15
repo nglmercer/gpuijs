@@ -615,7 +615,7 @@ pub(crate) enum PaintOperation {
     Dissolved,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) enum Primitive {
     Shadow(Shadow),
     Quad(Quad),
