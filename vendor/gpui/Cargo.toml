@@ -654,3 +654,10 @@ priority = -1
 [lints.rust.unexpected_cfgs]
 level = "allow"
 priority = 0
+
+
+# gpuijs patch: lets the vendored crate build and test standalone (cargo test inside
+# vendor/gpui), matching the patches the gpuijs workspace root applies.
+[patch.crates-io]
+taffy = { path = "../taffy" }
+xattr = { path = "../xattr" }

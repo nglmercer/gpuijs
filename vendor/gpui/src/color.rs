@@ -721,15 +721,26 @@ impl std::fmt::Debug for Background {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.tag {
             BackgroundTag::Solid => write!(f, "Solid({:?})", self.solid),
+            // gpuijs patch: print every rasterization-relevant field; the scene damage
+            // tracker hashes this text, so a stop, the repeat period or the angle missing
+            // here would leave stale pixels on screen.
             BackgroundTag::LinearGradient => {
                 write!(
                     f,
-                    "LinearGradient({}, {:?}, {:?}, {})",
-                    self.gradient_angle_or_pattern_height, self.colors[0], self.colors[1], self.color_space
+                    "LinearGradient({}, {:?}, {}, {})",
+                    self.gradient_angle_or_pattern_height, self.stops(), self.color_space, self.repeat
                 )
             }
-            BackgroundTag::RadialGradient => write!(f, "RadialGradient({:?})", self.stops()),
-            BackgroundTag::ConicGradient => write!(f, "ConicGradient({:?})", self.stops()),
+            BackgroundTag::RadialGradient => write!(
+                f,
+                "RadialGradient({:?}, {}, {})",
+                self.stops(), self.color_space, self.repeat
+            ),
+            BackgroundTag::ConicGradient => write!(
+                f,
+                "ConicGradient({}, {:?}, {}, {})",
+                self.gradient_angle_or_pattern_height, self.stops(), self.color_space, self.repeat
+            ),
             BackgroundTag::PatternSlash => {
                 write!(
                     f,

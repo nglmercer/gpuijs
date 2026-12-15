@@ -698,6 +698,18 @@ pub struct BladeSurfaceConfig {
 // so that they are shared between windows. E.g. `pipelines`.
 // But that is complicated by the fact that pipelines depend on
 // the format and alpha mode.
+
+/// gpuijs patch: whether damage-tracked rendering is active for this device. Defaults on
+/// for software rasterizers, where full-window rasterization dominates frame cost;
+/// `GPUIJS_DAMAGE=0` disables and `GPUIJS_DAMAGE=1` forces it on anywhere.
+fn damage_enabled_for(gpu: &gpu::Context) -> bool {
+    match std::env::var("GPUIJS_DAMAGE").ok().as_deref() {
+        Some("0") | Some("off") => false,
+        Some("1") | Some("on") => true,
+        _ => gpu.device_information().is_software_emulated,
+    }
+}
+
 pub struct BladeRenderer {
     gpu: Arc<gpu::Context>,
     surface: gpu::Surface,
@@ -730,6 +742,22 @@ pub struct BladeRenderer {
     /// gpuijs patch: software rasterizers pay for every blurred pixel synchronously. When one
     /// is in use, blur passes are omitted and shadows keep only their unblurred silhouettes.
     degrade_software_effects: bool,
+    /// gpuijs patch: persistent framebuffer the scene renders into when damage tracking is
+    /// active. Unlike swapchain images it never rotates, so untouched pixels keep their
+    /// contents across frames and only the damaged region needs re-rasterization; the frame
+    /// is then copied whole into the acquired swapchain image.
+    scene_texture: gpu::Texture,
+    scene_texture_view: gpu::TextureView,
+    /// gpuijs patch: frame-to-frame damaged-region computation, see `scene_damage`.
+    damage_tracker: crate::scene_damage::DamageTracker,
+    /// gpuijs patch: whether damage-tracked rendering is active. Defaults on for software
+    /// rasterizers, where full-window rasterization dominates frame cost; `GPUIJS_DAMAGE=0`
+    /// disables and `GPUIJS_DAMAGE=1` forces it on anywhere.
+    damage_enabled: bool,
+    /// gpuijs patch: the scene texture is transitioned once, lazily: `init_texture`
+    /// discards contents (it barriers from the undefined layout), so running it every frame
+    /// would destroy exactly the persistence damage tracking depends on.
+    scene_texture_initialized: bool,
 }
 
 /// gpuijs patch: how deep groups may nest and still composite; deeper groups draw uncomposited.
@@ -837,9 +865,14 @@ impl BladeRenderer {
         window: &I,
         config: BladeSurfaceConfig,
     ) -> anyhow::Result<Self> {
+        let mut surface_usage = gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE;
+        if damage_enabled_for(&context.gpu) {
+            // The frame copy out of the persistent scene texture needs it.
+            surface_usage |= gpu::TextureUsage::COPY;
+        }
         let surface_config = gpu::SurfaceConfig {
             size: config.size,
-            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE,
+            usage: surface_usage,
             display_sync: gpu::DisplaySync::Recent,
             color_space: gpu::ColorSpace::Srgb,
             allow_exclusive_full_screen: false,
@@ -925,6 +958,21 @@ impl BladeRenderer {
             config.size.height.max(1),
         );
 
+        // gpuijs patch: the scene texture is a full extra framebuffer; with damage tracking
+        // disabled it is never used, so a 1x1 placeholder keeps the memory cost negligible.
+        let scene_texture_size = if damage_enabled_for(&context.gpu) {
+            (config.size.width.max(1), config.size.height.max(1))
+        } else {
+            (1, 1)
+        };
+        let (scene_texture, scene_texture_view) = create_group_texture(
+            &context.gpu,
+            surface.info().format,
+            scene_texture_size.0,
+            scene_texture_size.1,
+        );
+
+
         Ok(Self {
             gpu: Arc::clone(&context.gpu),
             surface,
@@ -950,6 +998,11 @@ impl BladeRenderer {
             video_surfaces: Vec::new(),
             degrade_software_effects: context.gpu.device_information().is_software_emulated
                 && std::env::var("GPUIJS_SOFTWARE_EFFECTS").map_or(true, |mode| mode != "full"),
+            scene_texture,
+            scene_texture_view,
+            damage_tracker: crate::scene_damage::DamageTracker::default(),
+            damage_enabled: damage_enabled_for(&context.gpu),
+            scene_texture_initialized: false,
         })
     }
 
@@ -1002,9 +1055,14 @@ impl BladeRenderer {
         config: BladeSurfaceConfig,
     ) -> anyhow::Result<()> {
         self.wait_for_gpu();
+        let mut surface_usage = gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE;
+        if damage_enabled_for(&self.gpu) {
+            // The frame copy out of the persistent scene texture needs it.
+            surface_usage |= gpu::TextureUsage::COPY;
+        }
         let surface_config = gpu::SurfaceConfig {
             size: config.size,
-            usage: gpu::TextureUsage::TARGET | gpu::TextureUsage::RESOURCE,
+            usage: surface_usage,
             display_sync: gpu::DisplaySync::Recent,
             color_space: gpu::ColorSpace::Srgb,
             allow_exclusive_full_screen: false,
@@ -1020,6 +1078,9 @@ impl BladeRenderer {
         self.gpu.destroy_surface(&mut self.surface);
         self.surface = surface;
         self.surface_config = surface_config;
+        // gpuijs patch: the new surface has none of the old pixels; without this an unchanged
+        // scene would skip its first frame and the window would stay blank.
+        self.damage_tracker.invalidate();
         if pipelines_changed {
             self.pipelines.destroy(&self.gpu);
             self.pipelines = BladePipelines::new(
@@ -1115,6 +1176,24 @@ impl BladeRenderer {
         );
         self.gpu.destroy_texture_view(view);
         self.gpu.destroy_texture(texture);
+        let old_view = self.scene_texture_view;
+        let old_texture = self.scene_texture;
+        let scene_texture_size = if damage_enabled_for(&self.gpu) {
+            (gpu_size.width.max(1), gpu_size.height.max(1))
+        } else {
+            (1, 1)
+        };
+        let (texture, view) = create_group_texture(
+            &self.gpu,
+            self.surface.info().format,
+            scene_texture_size.0,
+            scene_texture_size.1,
+        );
+        self.scene_texture = texture;
+        self.scene_texture_view = view;
+        self.gpu.destroy_texture_view(old_view);
+        self.gpu.destroy_texture(old_texture);
+        self.scene_texture_initialized = false;
     }
 
     pub fn update_transparency(&mut self, transparent: bool) {
@@ -1254,6 +1333,8 @@ impl BladeRenderer {
         }
         self.gpu.destroy_texture_view(self.blend_texture.1);
         self.gpu.destroy_texture(self.blend_texture.0);
+        self.gpu.destroy_texture_view(self.scene_texture_view);
+        self.gpu.destroy_texture(self.scene_texture);
         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
             self.gpu.destroy_texture(msaa_texture);
         }
@@ -1830,6 +1911,52 @@ impl BladeRenderer {
     pub fn draw(&mut self, scene: &Scene, completion: Option<FrameCompletion>) {
         let prof = std::env::var_os("GPUIJS_PROFILE").is_some();
         let t0 = std::time::Instant::now();
+
+        // gpuijs patch: damage-tracked rendering. The scene goes into the persistent scene
+        // texture scissored to what changed, and the texture is copied whole into the
+        // swapchain image. The copy is memcpy-cheap even on llvmpipe next to rasterization,
+        // and the texture never rotating is what makes partial re-rendering correct at all.
+        let viewport = crate::Size {
+            width: ScaledPixels(self.surface_config.size.width as f32),
+            height: ScaledPixels(self.surface_config.size.height as f32),
+        };
+        let damage = self
+            .damage_enabled
+            .then(|| self.damage_tracker.diff(scene, viewport));
+        if let Some(crate::scene_damage::Damage::None) = damage {
+            if let Some(completion) = completion {
+                completion.finish();
+            }
+            if prof {
+                eprintln!("[gpuijs profile] present-detail skipped, no damage");
+            }
+            return;
+        }
+        let damage_scissor = match damage {
+            Some(crate::scene_damage::Damage::Region(region)) => {
+                let full = region.size.width.0 >= viewport.width.0 - 1.0
+                    && region.size.height.0 >= viewport.height.0 - 1.0;
+                // Group composites write to the target through their own passes with their
+                // own scissors; intersecting those with damage is future work, so a frame
+                // with groups re-renders whole. It still skips identical frames above.
+                let grouped = scene
+                    .paint_operations
+                    .iter()
+                    .any(|op| matches!(op, crate::scene::PaintOperation::StartGroup(..)));
+                if full || grouped {
+                    None
+                } else {
+                    Some(gpu::ScissorRect {
+                        x: region.origin.x.0.floor().max(0.0) as i32,
+                        y: region.origin.y.0.floor().max(0.0) as i32,
+                        w: (region.size.width.0.ceil() as u32).max(1),
+                        h: (region.size.height.0.ceil() as u32).max(1),
+                    })
+                }
+            }
+            _ => None,
+        };
+
         self.command_encoder.start();
         self.atlas.before_frame(&mut self.command_encoder);
 
@@ -1851,7 +1978,22 @@ impl BladeRenderer {
         self.command_encoder.init_texture(self.blend_texture.0);
 
         let frame_view = frame.texture_view();
-        self.render_scene(scene, frame_view);
+        if self.damage_enabled {
+            if !self.scene_texture_initialized {
+                self.command_encoder.init_texture(self.scene_texture);
+                self.scene_texture_initialized = true;
+            }
+            self.render_scene(scene, self.scene_texture_view, damage_scissor);
+            let mut transfers = self.command_encoder.transfer("scene copy");
+            transfers.copy_texture_to_texture(
+                self.scene_texture.into(),
+                frame.texture().into(),
+                self.surface_config.size,
+            );
+            drop(transfers);
+        } else {
+            self.render_scene(scene, frame_view, None);
+        }
         let t_render = t1.elapsed();
         let t2 = std::time::Instant::now();
 
@@ -1904,8 +2046,17 @@ impl BladeRenderer {
     }
 
     /// gpuijs patch: the scene rendering shared by `draw` (into the surface
-    /// frame) and `capture_rgba` (into an offscreen texture).
-    fn render_scene(&mut self, scene: &Scene, frame_view: gpu::TextureView) {
+    /// frame) and `capture_rgba` (into an offscreen texture). `damage_scissor` limits
+    /// rasterization to a damaged region of a persistent target: the first pass loads
+    /// instead of clearing, and primitives outside the scissor keep their previous pixels.
+    /// Callers pass it only for frames without groups, whose composite passes intersect
+    /// scissors of their own.
+    fn render_scene(
+        &mut self,
+        scene: &Scene,
+        frame_view: gpu::TextureView,
+        damage_scissor: Option<gpu::ScissorRect>,
+    ) {
         let degrade_software_effects = self.degrade_software_effects;
         let direct_blended_descendants = if degrade_software_effects {
             scene.direct_blended_descendant_mask()
@@ -1932,7 +2083,10 @@ impl BladeRenderer {
             gpu::RenderTargetSet {
                 colors: &[gpu::RenderTarget {
                     view: frame_view,
-                    init_op: gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                    init_op: match damage_scissor {
+                        Some(_) => gpu::InitOp::Load,
+                        None => gpu::InitOp::Clear(gpu::TextureColor::TransparentBlack),
+                    },
                     finish_op: gpu::FinishOp::Store,
                 }],
                 depth_stencil: None,
@@ -2055,6 +2209,9 @@ impl BladeRenderer {
                         .collect();
                     let instance_buf = unsafe { self.instance_belt.alloc_typed(&quads, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.quads);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     encoder.bind(
                         0,
                         &ShaderQuadsData {
@@ -2079,6 +2236,9 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&shadows, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.shadows);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     encoder.bind(
                         0,
                         &ShaderShadowsData {
@@ -2110,6 +2270,9 @@ impl BladeRenderer {
                         },
                     );
                     let mut encoder = pass.with(&self.pipelines.paths);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     // When copying paths from the intermediate texture to the drawable,
                     // each pixel must only be copied once, in case of transparent paths.
                     //
@@ -2148,6 +2311,9 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(underlines, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.underlines);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     encoder.bind(
                         0,
                         &ShaderUnderlinesData {
@@ -2165,6 +2331,9 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.mono_sprites);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     encoder.bind(
                         0,
                         &ShaderMonoSpritesData {
@@ -2193,6 +2362,9 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.poly_sprites);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
+                    }
                     encoder.bind(
                         0,
                         &ShaderPolySpritesData {
@@ -2206,6 +2378,9 @@ impl BladeRenderer {
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
                     let mut _encoder = pass.with(&self.pipelines.surfaces);
+                            if let Some(rect) = damage_scissor.as_ref() {
+                                _encoder.set_scissor_rect(rect);
+                            }
 
                     for surface in surfaces {
                         #[cfg(not(target_os = "macos"))]
@@ -2372,7 +2547,7 @@ impl BladeRenderer {
             self.command_encoder.init_texture(t);
         }
         self.command_encoder.init_texture(self.blend_texture.0);
-        self.render_scene(scene, view);
+        self.render_scene(scene, view, None);
 
         let row_pitch = width * 4;
         let buffer = self.gpu.create_buffer(gpu::BufferDesc {
