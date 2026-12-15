@@ -40,12 +40,6 @@ pub enum Damage {
     Region(Bounds<ScaledPixels>),
 }
 
-impl Damage {
-    pub fn is_none(&self) -> bool {
-        matches!(self, Damage::None)
-    }
-}
-
 #[derive(Default)]
 pub struct DamageTracker {
     hashes: Vec<u64>,
