@@ -24,7 +24,11 @@
 //!   primitive cannot capture conservatively.
 //! - Any structural uncertainty (viewport resize, first frame) is full damage.
 
-use crate::{Bounds, Point, ScaledPixels, Size, TransformationMatrix, scene::Scene};
+use crate::{
+    Bounds, Point, ScaledPixels, Size, TransformationMatrix,
+    BackgroundTag,
+    scene::Scene,
+};
 
 /// Tile edge length in scaled pixels. Small enough that typing in an input damages a fraction
 /// of the window; large enough that per-tile bookkeeping stays trivial next to rasterization.
@@ -52,6 +56,13 @@ pub struct DamageTracker {
 impl DamageTracker {
     /// Computes the damage of `scene` relative to the scene passed in the previous call,
     /// and remembers this frame for the next comparison.
+    /// Drop the recorded hashes so the next frame counts as fully damaged. Needed when the
+    /// presentation surface is replaced underneath an unchanged scene: the new surface has
+    /// none of the old pixels, so skipping the frame would present nothing.
+    pub fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
     pub fn diff(&mut self, scene: &Scene, viewport: Size<ScaledPixels>) -> Damage {
         let columns = (viewport.width.0 / TILE).ceil().max(1.0) as usize;
         let rows = (viewport.height.0 / TILE).ceil().max(1.0) as usize;
@@ -126,11 +137,61 @@ impl DamageTracker {
                 if backdrops || complex {
                     Damage::Region(full)
                 } else {
-                    Damage::Region(clamp_to_viewport(region, viewport))
+                    let clamped = clamp_to_viewport(region, viewport);
+                    let is_full = clamped.size.width.0 >= viewport.width.0 - 1.0
+                        && clamped.size.height.0 >= viewport.height.0 - 1.0;
+                    // A partial re-rasterization loads the previous frame and repaints only
+                    // what the scene contains: pixels nothing covers would keep stale content,
+                    // and translucent content would blend over its own previous pixels. Both
+                    // are correct only when an opaque quad repaints the whole window first,
+                    // which any covered pixel blends over fresh. Without one the frame must
+                    // re-render whole.
+                    if !is_full && !has_opaque_cover(scene, viewport) {
+                        Damage::Region(full)
+                    } else {
+                        Damage::Region(clamped)
+                    }
                 }
             }
         }
     }
+}
+
+fn has_opaque_cover(scene: &Scene, viewport: Size<ScaledPixels>) -> bool {
+    scene.quads.iter().any(|quad| {
+        let covers = quad.bounds.origin.x.0 <= 0.0
+            && quad.bounds.origin.y.0 <= 0.0
+            && (quad.bounds.origin.x + quad.bounds.size.width).0 >= viewport.width.0
+            && (quad.bounds.origin.y + quad.bounds.size.height).0 >= viewport.height.0;
+        if !covers {
+            return false;
+        }
+        // The clip decides what the quad actually paints: a tight content mask means the
+        // quad does not cover the window even when its bounds do.
+        let mask = &quad.content_mask.bounds;
+        let mask_covers = mask.origin.x.0 <= 0.0
+            && mask.origin.y.0 <= 0.0
+            && (mask.origin.x + mask.size.width).0 >= viewport.width.0
+            && (mask.origin.y + mask.size.height).0 >= viewport.height.0;
+        if !mask_covers {
+            return false;
+        }
+        // Rounded corners or borders leave pixels the opaque fill never touches.
+        let radii = &quad.corner_radii;
+        let square = radii.top_left.0 <= 0.0
+            && radii.top_right.0 <= 0.0
+            && radii.bottom_left.0 <= 0.0
+            && radii.bottom_right.0 <= 0.0;
+        let borders = &quad.border_widths;
+        let borderless = borders.top.0 <= 0.0
+            && borders.right.0 <= 0.0
+            && borders.bottom.0 <= 0.0
+            && borders.left.0 <= 0.0;
+        square
+            && borderless
+            && quad.background.tag == BackgroundTag::Solid
+            && quad.background.solid.a >= 1.0
+    })
 }
 
 fn tile_bounds(column: usize, row: usize) -> Bounds<ScaledPixels> {
@@ -303,6 +364,12 @@ mod tests {
         }
     }
 
+    // Partial damage applies only when an opaque quad repaints the whole window, so the
+    // locality tests mount their content over one.
+    fn opaque_cover() -> Quad {
+        test_quad(0.0, 0.0, 1024.0, 768.0, crate::white().into())
+    }
+
     fn viewport() -> Size<ScaledPixels> {
         size(ScaledPixels(1024.0), ScaledPixels(768.0))
     }
@@ -345,13 +412,15 @@ mod tests {
 
     #[test]
     fn a_small_change_damages_only_its_tiles() {
+        // covered
         let mut tracker = DamageTracker::default();
         let mut quads = vec![
+            opaque_cover(),
             test_quad(10.0, 10.0, 100.0, 40.0, red()),
             test_quad(500.0, 500.0, 100.0, 40.0, red()),
         ];
         tracker.diff(&scene_with(&quads), viewport());
-        quads[0].background = blue();
+        quads[1].background = blue();
         match tracker.diff(&scene_with(&quads), viewport()) {
             Damage::Region(region) => {
                 // The change is in the top-left tiles; the bottom-right quad must stay clean.
@@ -370,6 +439,7 @@ mod tests {
     fn insertion_damages_only_the_inserted_area() {
         let mut tracker = DamageTracker::default();
         let base = vec![
+            opaque_cover(),
             test_quad(10.0, 10.0, 100.0, 40.0, red()),
             test_quad(500.0, 500.0, 100.0, 40.0, red()),
         ];

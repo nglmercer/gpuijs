@@ -958,11 +958,18 @@ impl BladeRenderer {
             config.size.height.max(1),
         );
 
+        // gpuijs patch: the scene texture is a full extra framebuffer; with damage tracking
+        // disabled it is never used, so a 1x1 placeholder keeps the memory cost negligible.
+        let scene_texture_size = if damage_enabled_for(&context.gpu) {
+            (config.size.width.max(1), config.size.height.max(1))
+        } else {
+            (1, 1)
+        };
         let (scene_texture, scene_texture_view) = create_group_texture(
             &context.gpu,
             surface.info().format,
-            config.size.width.max(1),
-            config.size.height.max(1),
+            scene_texture_size.0,
+            scene_texture_size.1,
         );
 
 
@@ -1071,6 +1078,9 @@ impl BladeRenderer {
         self.gpu.destroy_surface(&mut self.surface);
         self.surface = surface;
         self.surface_config = surface_config;
+        // gpuijs patch: the new surface has none of the old pixels; without this an unchanged
+        // scene would skip its first frame and the window would stay blank.
+        self.damage_tracker.invalidate();
         if pipelines_changed {
             self.pipelines.destroy(&self.gpu);
             self.pipelines = BladePipelines::new(
@@ -1168,11 +1178,16 @@ impl BladeRenderer {
         self.gpu.destroy_texture(texture);
         let old_view = self.scene_texture_view;
         let old_texture = self.scene_texture;
+        let scene_texture_size = if damage_enabled_for(&self.gpu) {
+            (gpu_size.width.max(1), gpu_size.height.max(1))
+        } else {
+            (1, 1)
+        };
         let (texture, view) = create_group_texture(
             &self.gpu,
             self.surface.info().format,
-            gpu_size.width.max(1),
-            gpu_size.height.max(1),
+            scene_texture_size.0,
+            scene_texture_size.1,
         );
         self.scene_texture = texture;
         self.scene_texture_view = view;
@@ -1318,6 +1333,8 @@ impl BladeRenderer {
         }
         self.gpu.destroy_texture_view(self.blend_texture.1);
         self.gpu.destroy_texture(self.blend_texture.0);
+        self.gpu.destroy_texture_view(self.scene_texture_view);
+        self.gpu.destroy_texture(self.scene_texture);
         if let Some(msaa_texture) = self.path_intermediate_msaa_texture {
             self.gpu.destroy_texture(msaa_texture);
         }
