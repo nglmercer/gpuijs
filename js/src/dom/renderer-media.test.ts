@@ -96,14 +96,103 @@ test("media calls go to the host after the element's commit, and its reports upd
   expect(elementOp(commitOps(sent[0]), "video")[2]).toMatchObject({ src: "https://example.com/a.mp4", attrs: { loop: "true" } });
   video.addEventListener("ended", () => heard.push("ended"));
   expect(video.paused).toBe(true);
-  await video.play!();
+  const played = video.play!();
   expect(sent.at(-1)).toEqual({ t: "media", id: hostId(video), op: "play", value: 0 });
   expect(video.paused).toBe(false);
+  let settled = "";
+  void played.then(() => (settled = "resolved"), () => (settled = "rejected"));
   r.dispatch({ type: "media", id: video.hid, event: "loadedmetadata", duration: 12, videoWidth: 640, videoHeight: 360 });
+  await tick();
+  // Metadata alone does not start playback: the promise is still pending.
+  expect(settled).toBe("");
   r.dispatch({ type: "media", id: video.hid, event: "ended", currentTime: 12 });
+  await played;
+  expect(settled).toBe("resolved");
   expect([video.duration, video.videoWidth, video.currentTime, video.ended, video.paused]).toEqual([12, 640, 12, true, true]);
   expect(heard).toEqual(["onPlay", "onLoadedMetadata", "ended"]);
   expect(sent.filter(isFrame("settled"))).toEqual([]);
+});
+
+test("play() stays pending until playback starts and rejects on a terminal error (#109)", async () => {
+  let audio!: HostElement;
+  const events: string[] = [];
+  const { r } = setup(h("audio", { src: "http://127.0.0.1/stall.wav", ref: (n) => (audio = n) }));
+  await tick();
+  for (const name of ["play", "playing", "error"]) audio.addEventListener(name, () => events.push(name));
+
+  let settled = "";
+  const played = audio.play!().then(() => (settled = "resolved"), () => (settled = "rejected"));
+  await tick();
+  // A stalled source: `play` fires, but neither `playing` nor a resolution before data.
+  expect(events).toEqual(["play"]);
+  expect(settled).toBe("");
+  r.dispatch({ type: "media", id: audio.hid, event: "error" });
+  await played;
+  expect(settled).toBe("rejected");
+  expect(events).toEqual(["play", "error"]);
+});
+
+test("reinserting the element in the same batch does not interrupt a pending play()", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const audio = r.createElement("audio") as HostElement;
+  (audio as HostElement & { src: string }).src = "http://127.0.0.1/stall.wav";
+  const body = r.body as HostElement;
+  body.appendChild(audio);
+  let settled = "";
+  audio.play!().then(
+    () => (settled = "resolved"),
+    () => (settled = "rejected"),
+  );
+  // replaceChildren removes and reinserts synchronously, as a measuring swap or reorder does.
+  body.replaceChildren(audio);
+  await tick();
+  expect(settled).toBe("");
+  expect(audio.media?.playWaits?.length).toBe(1);
+});
+
+test("removing the element interrupts a pending play() with an AbortError", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const audio = r.createElement("audio") as HostElement;
+  (audio as HostElement & { src: string }).src = "http://127.0.0.1/stall.wav";
+  (r.body as HostElement).appendChild(audio);
+  let settled = "";
+  let kind = "";
+  const played = audio.play!().then(
+    () => (settled = "resolved"),
+    (error) => {
+      settled = "rejected";
+      kind = (error as DOMException).name;
+    },
+  );
+  audio.remove();
+  await played;
+  expect([settled, kind]).toEqual(["rejected", "AbortError"]);
+});
+
+test("playing fires once playback genuinely starts, and again after a pause and resume", async () => {
+  let audio!: HostElement;
+  const events: string[] = [];
+  const { r } = setup(h("audio", { src: "http://127.0.0.1/tone.wav", ref: (n) => (audio = n) }));
+  await tick();
+  for (const name of ["play", "playing", "pause"]) audio.addEventListener(name, () => events.push(name));
+
+  const first = audio.play!();
+  r.dispatch({ type: "media", id: audio.hid, event: "timeupdate", currentTime: 0.3 });
+  await first;
+  expect(events).toEqual(["play", "playing"]);
+  // Further time updates do not re-fire it.
+  r.dispatch({ type: "media", id: audio.hid, event: "timeupdate", currentTime: 0.6 });
+  expect(events).toEqual(["play", "playing"]);
+  // Resolving immediately when already playing.
+  await audio.play!();
+  audio.pause!();
+  expect(events).toEqual(["play", "playing", "pause"]);
+  const second = audio.play!();
+  r.dispatch({ type: "media", id: audio.hid, event: "timeupdate", currentTime: 0.9 });
+  await second;
+  expect(events).toEqual(["play", "playing", "pause", "play", "playing"]);
 });
 
 test("a detached media element reaches the host before its first play call and receives reports", async () => {
@@ -114,7 +203,7 @@ test("a detached media element reaches the host before its first play call and r
   (audio as HostElement & { src: string }).src = "/tone.m4a";
   audio.addEventListener("ended", () => heard.push("ended"));
 
-  await audio.play!();
+  const played = audio.play!();
   const playIndex = sent.findIndex((frame) => frame.t === "media" && frame.id === hostId(audio) && frame.op === "play");
   expect(playIndex).toBeGreaterThanOrEqual(0);
   const beforePlay = sent.slice(0, playIndex).filter(isFrame("commit")).flatMap(commitOps);
@@ -122,6 +211,7 @@ test("a detached media element reaches the host before its first play call and r
   expect(beforePlay.some((op) => isOp("set")(op) && op.set[0] === hostId(audio) && op.set[1].src === "/tone.m4a")).toBe(true);
 
   r.dispatch({ type: "media", id: audio.hid, event: "ended", currentTime: 8 });
+  await played;
   expect([audio.currentTime, audio.ended, audio.paused, heard]).toEqual([8, true, true, ["ended"]]);
 });
 

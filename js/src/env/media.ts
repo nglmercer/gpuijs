@@ -192,6 +192,10 @@ interface MediaState {
   videoWidth: number;
   videoHeight: number;
   error: { code: number; message: string } | null;
+  /** Playback genuinely began (a time update arrived) since the last play transition. */
+  started?: boolean;
+  /** `play()` promises waiting for playback to start or fail. */
+  playWaits?: { resolve(value?: unknown): void; reject(error: unknown): void }[];
 }
 
 interface MediaSource {
@@ -240,11 +244,21 @@ export const MediaNode = {
     return this.props.src ?? this.kids?.find((k) => k.tag === "source")?.props.src ?? "";
   },
   play() {
-    if (this.media.paused) {
+    const media = this.media;
+    // A play() on an element already playing resolves at once, as a browser's does.
+    const already = !media.paused && media.started === true;
+    if (media.paused) {
       this.dom.media(this, "play");
       this.dom.mediaEvent(this, { event: "play" });
     }
-    return Promise.resolve();
+    if (already) return Promise.resolve();
+    // A source that already failed rejects instead of hanging forever.
+    if (media.error) return Promise.reject(media.error);
+    // Otherwise the promise stays pending until playback genuinely starts (the first
+    // time update), rejects on a terminal load error, or is interrupted by a pause.
+    return new Promise((resolve, reject) => {
+      (media.playWaits ??= []).push({ resolve, reject });
+    });
   },
   pause() {
     if (this.media.paused) return;
@@ -307,7 +321,7 @@ export const MediaNode = {
 // What each host report (or the element's own call) changes, then the DOM events it fires, in order.
 const MEDIA_EVENTS = {
   loadedmetadata: ["durationchange", "loadedmetadata", "loadeddata", "canplay", "canplaythrough"],
-  play: ["play", "playing"],
+  play: ["play"],
   pause: ["pause"],
   timeupdate: ["timeupdate"],
   // A seek's timeupdate comes from the host once it applies the seek; firing one here
@@ -323,9 +337,28 @@ const MEDIA_EVENTS = {
 export function mediaUpdate(media: MediaState, msg: MediaReport) {
   if (msg.currentTime != null) media.currentTime = msg.currentTime;
   if (msg.event === "loadedmetadata") Object.assign(media, { duration: msg.duration ?? Infinity, videoWidth: msg.videoWidth, videoHeight: msg.videoHeight, readyState: 4 });
-  if (msg.event === "play") Object.assign(media, { paused: false, ended: false });
-  if (msg.event === "pause") media.paused = true;
+  if (msg.event === "play") Object.assign(media, { paused: false, ended: false, started: false });
+  if (msg.event === "pause") {
+    media.paused = true;
+    // Pausing before playback started interrupts the pending play() promises.
+    for (const wait of media.playWaits?.splice(0) ?? []) {
+      wait.reject(new DOMException("The play() request was interrupted by a pause()", "AbortError"));
+    }
+  }
   if (msg.event === "ended") Object.assign(media, { paused: true, ended: true });
-  if (msg.event === "error") media.error = { code: 4, message: "the host can't play this source" };
+  if (msg.event === "error") {
+    media.error = { code: 4, message: "the host can't play this source" };
+    // A terminal failure before playback could start rejects the pending play() promises.
+    for (const wait of media.playWaits?.splice(0) ?? []) wait.reject(media.error);
+  }
+  // The first time update after a play transition is when playback genuinely begins:
+  // `playing` fires then (not with `play`), and pending play() promises resolve. A
+  // source ending before its first time update still proves playback happened.
+  const startNow = (msg.event === "timeupdate" && !media.paused) || msg.event === "ended";
+  if (startNow && media.started === false) {
+    media.started = true;
+    for (const wait of media.playWaits?.splice(0) ?? []) wait.resolve();
+    return ["playing", ...MEDIA_EVENTS[msg.event]];
+  }
   return MEDIA_EVENTS[msg.event] ?? [];
 }
