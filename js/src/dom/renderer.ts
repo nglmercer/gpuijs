@@ -240,10 +240,18 @@ export function createRenderer(
       // shortcut: never freed in the host either; free them once something reports them garbage.
       // Removal pauses media in the host; a play() still waiting for playback to start is
       // interrupted by that pause whether or not the player had anything to pause yet.
+      // Unless the same synchronous batch reinserts the element (a list reorder, or a
+      // measuring swap like ApexCharts'): the host sees it still connected and never pauses,
+      // so the rejection only happens once the batch settled and the element stayed detached.
       for (const n of subtree(child)) {
-        for (const wait of n.media?.playWaits?.splice(0) ?? []) {
-          wait.reject(new DOMException("The play() request was interrupted by removing the element", "AbortError"));
-        }
+        const media = n.media;
+        if (!media?.playWaits?.length) continue;
+        queueMicrotask(() => {
+          if (n.isConnected) return;
+          for (const wait of media.playWaits?.splice(0) ?? []) {
+            wait.reject(new DOMException("The play() request was interrupted by removing the element", "AbortError"));
+          }
+        });
       }
       detach(child);
       child.parent = null;

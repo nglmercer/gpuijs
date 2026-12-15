@@ -132,6 +132,25 @@ test("play() stays pending until playback starts and rejects on a terminal error
   expect(events).toEqual(["play", "error"]);
 });
 
+test("reinserting the element in the same batch does not interrupt a pending play()", async () => {
+  const { r } = setup(h("div", null));
+  await tick();
+  const audio = r.createElement("audio") as HostElement;
+  (audio as HostElement & { src: string }).src = "http://127.0.0.1/stall.wav";
+  const body = r.body as HostElement;
+  body.appendChild(audio);
+  let settled = "";
+  audio.play!().then(
+    () => (settled = "resolved"),
+    () => (settled = "rejected"),
+  );
+  // replaceChildren removes and reinserts synchronously, as a measuring swap or reorder does.
+  body.replaceChildren(audio);
+  await tick();
+  expect(settled).toBe("");
+  expect(audio.media?.playWaits?.length).toBe(1);
+});
+
 test("removing the element interrupts a pending play() with an AbortError", async () => {
   const { r } = setup(h("div", null));
   await tick();
