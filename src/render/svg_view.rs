@@ -251,6 +251,18 @@ impl Root {
                 None => vec![svg::markup(&self.tree, id, &paints_of, sizes, font)],
             },
         };
+        // A layer covering wires or one series of a chart is otherwise a full-viewport texture
+        // no matter how little it paints: cropped layers rasterize and retain only their content
+        // bounds. Compositing reads the crop back out of the markup (`svg::layer_crop`), so the
+        // rest of the pipeline — change detection, the raster cache, the async jobs — is
+        // untouched.
+        let layers: Vec<String> = match overflow {
+            Some(_) => layers,
+            None => layers
+                .into_iter()
+                .map(|m| svg::crop_layer_markup(&m, (w, h), k).unwrap_or(m))
+                .collect(),
+        };
         // Nothing to draw (a chart before it's measured, a hidden root): the box keeps its place,
         // events and size reports.
         let empty = || {
@@ -311,20 +323,24 @@ impl Root {
                 layers
             }
         };
-        let images: Vec<Arc<RenderImage>> = showing
+        let images: Vec<(Arc<RenderImage>, String)> = showing
             .into_iter()
             .filter_map(|m| {
                 let entry = svgs
-                    .entry(m)
+                    .entry(m.clone())
                     .or_insert_with_key(|m| (rasterize_svg(&self.rasterize, m), Cell::new(frame)));
                 entry.1.set(frame);
-                entry.0.clone()
+                entry.0.clone().map(|image| (image, m))
             })
             .collect();
         drop((svgs, shown));
-        let Some(image) = images.first().cloned() else {
+        let Some((image, first_markup)) = images.first().cloned() else {
             return empty();
         };
+        // Percentage-sized SVGs are laid out larger or smaller than the intrinsic size the
+        // raster markup was measured at. Fractions scale a positioned layer with the wrapper
+        // just as the plain image path does, instead of freezing it at intrinsic px.
+        let fraction = |value: f32, of: f32| DefiniteLength::Fraction(value / of);
         if let Some(viewport) = overflow {
             let props = &self.tree.get(id).props;
             let mut wrapper = match props.measure || !props.events.is_empty() {
@@ -343,10 +359,6 @@ impl Root {
             // The expanded raster and its wrapper must agree even when the unpressed style clips.
             wrapper.style().overflow.x = Some(gpui::Overflow::Visible);
             wrapper.style().overflow.y = Some(gpui::Overflow::Visible);
-            // Percentage-sized SVGs are laid out larger or smaller than the intrinsic size the
-            // raster markup was measured at. Fractions scale the overflow child with the wrapper
-            // just as the plain image path does, instead of freezing it at intrinsic px.
-            let fraction = |value: f32, of: f32| DefiniteLength::Fraction(value / of);
             let overflowed = div()
                 .absolute()
                 .left(fraction(viewport.offset.0, w))
@@ -356,8 +368,11 @@ impl Root {
                 .child(img(ImageSource::Render(image)).object_fit(ObjectFit::Fill).size_full());
             return wrapper.child(overflowed).into_any_element();
         }
-        if images.len() > 1 {
-            // Stacked in drawing order, each the size of the box.
+        // One cropped layer still needs the positioning wrapper, or it would paint stretched
+        // over the whole box.
+        let single_cropped = images.len() == 1 && svg::layer_crop(&first_markup, (w, h)).is_some();
+        if images.len() > 1 || single_cropped {
+            // Stacked in drawing order, cropped ones at their content's offset.
             let props = &self.tree.get(id).props;
             let mut wrapper = match props.measure || !props.events.is_empty() {
                 true => self.boxed(id, c),
@@ -372,8 +387,16 @@ impl Root {
             };
             wrapper.style().size.width.get_or_insert(px(w).into());
             wrapper.style().size.height.get_or_insert(px(h).into());
-            let layers = images.into_iter().map(|image| {
-                img(ImageSource::Render(image)).absolute().top_0().left_0().size_full()
+            let layers = images.into_iter().map(|(image, markup)| {
+                match svg::layer_crop(&markup, (w, h)) {
+                    Some((x, y, cw, ch)) => img(ImageSource::Render(image))
+                        .absolute()
+                        .left(fraction(x, w))
+                        .top(fraction(y, h))
+                        .w(fraction(cw, w))
+                        .h(fraction(ch, h)),
+                    None => img(ImageSource::Render(image)).absolute().top_0().left_0().size_full(),
+                }
             });
             return wrapper.children(layers).into_any_element();
         }
