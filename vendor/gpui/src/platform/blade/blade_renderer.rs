@@ -2192,8 +2192,8 @@ impl BladeRenderer {
                         .collect();
                     let instance_buf = unsafe { self.instance_belt.alloc_typed(&quads, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.quads);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     encoder.bind(
                         0,
@@ -2219,8 +2219,8 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&shadows, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.shadows);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     encoder.bind(
                         0,
@@ -2253,8 +2253,8 @@ impl BladeRenderer {
                         },
                     );
                     let mut encoder = pass.with(&self.pipelines.paths);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     // When copying paths from the intermediate texture to the drawable,
                     // each pixel must only be copied once, in case of transparent paths.
@@ -2294,8 +2294,8 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(underlines, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.underlines);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     encoder.bind(
                         0,
@@ -2314,8 +2314,8 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(sprites, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.mono_sprites);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     encoder.bind(
                         0,
@@ -2345,8 +2345,8 @@ impl BladeRenderer {
                     let instance_buf =
                         unsafe { self.instance_belt.alloc_typed(&sprites, &self.gpu) };
                     let mut encoder = pass.with(&self.pipelines.poly_sprites);
-                    if let Some(rect) = damage_scissor {
-                        encoder.set_scissor_rect(&rect);
+                    if let Some(rect) = damage_scissor.as_ref() {
+                        encoder.set_scissor_rect(rect);
                     }
                     encoder.bind(
                         0,
@@ -2361,8 +2361,8 @@ impl BladeRenderer {
                 }
                 PrimitiveBatch::Surfaces(surfaces) => {
                     let mut _encoder = pass.with(&self.pipelines.surfaces);
-                            if let Some(rect) = damage_scissor {
-                                _encoder.set_scissor_rect(&rect);
+                            if let Some(rect) = damage_scissor.as_ref() {
+                                _encoder.set_scissor_rect(rect);
                             }
 
                     for surface in surfaces {
